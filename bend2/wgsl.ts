@@ -4065,8 +4065,11 @@ function mirror(c: string): boolean {
 // The page's two programs for a Bend program with `!`, each its C and the
 // glue with the WGSL and TAB's words it hands the browser, written into
 // dir for the template's BEND_WEBGPU. The first is the program as it came,
-// its run one kernel: Metal and SPIR-V keep calls, and compile it as it
-// is. The second is Direct3D's, whose compilers inline every call: cut
+// its run one kernel: Metal keeps calls, and compiles it as it is. The
+// second is every other system's, named after Direct3D, whose compilers
+// inline every call; NVIDIA's on Linux killed Chrome's GPU process at
+// Bendcraft's whole kernel (a notebook's GTX 1650 Ti and a visitor's Ampere,
+// whose page then had no adapter left). It is cut
 // (recompiled without fusing the defs cut_of names) until every fid's case
 // fits ROOM, its run a kernel a group of fids. A cut is a task's frame at
 // every call and a kernel left is a park, which Metal pays for nothing:

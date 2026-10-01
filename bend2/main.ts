@@ -117,7 +117,7 @@ const PAGE = `<!doctype html>
   setInterval(rate, 1000);
 </script>
 <script>
-  document.write('<script src="NAME' + (BANGS && /Windows/.test(
+  document.write('<script src="NAME' + (BANGS && !/Mac OS X/.test(
     navigator.userAgent) ? ".d3d" : "") + '.js"><\\/script>');
 </script>
 `;
@@ -457,8 +457,8 @@ function cli_build(bin: string, file: string): void {
 // pool holds 4 more: the proxied main and the IO helpers), 2 GiB of memory.
 // A `!` program carries its WebGPU lane (bend2/wgsl.ts, from clang's AST of
 // the device C) and runs the ! on the cores where the browser has none; it
-// is built twice, as it came and, as .d3d.js, cut for Direct3D, which the
-// page loads on Windows.
+// is built twice, as it came, which the page loads on Apple's systems, and,
+// as .d3d.js, cut and split for every other.
 function cli_build_web(page: string, file: string,
   recompile: (cuts: Set<string>) => string): void {
   const base  = page.slice(0, -".html".length);
