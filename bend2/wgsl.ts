@@ -3976,8 +3976,13 @@ function cut_of(cs: Cases, root: string, def: (f: string) => string | undefined)
 // only a jump back waits for the next: a loop pays a round a turn unless
 // it lies in one kernel, so the fids of a cycle of jumps and returns come
 // as one unit, at its first fid. It starts at the defs no other def calls,
-// the entries of the bangs.
-function flow_of(c: string, fids: [string, number][]): number[][] {
+// the entries of the bangs. And the gates (gated): each cycle that holds a
+// fid of a cut def, with the fids it reaches that are in no cycle, the
+// callees its turn runs through.
+type Flow = { units: number[][]; gates: number[][] };
+
+function flow_of(c: string, fids: [string, number][], cuts: Set<string>)
+  : Flow {
   const body = new Map(c.split(/^ {2}WL_CASE\(FID_/m).slice(1).map((b) =>
     [/^\w+/.exec(b)![0], b.slice(0, b.indexOf("\n  }}"))]));
   const id = new Map(fids);
@@ -4020,12 +4025,46 @@ function flow_of(c: string, fids: [string, number][]): number[][] {
     .forEach(([n]) => visit(n));
   [...fids].reverse().forEach(([n]) => visit(n));
   const done = new Set<string>();
-  return out.filter((n) => !done.has(n)).map((n) => out.filter((m) =>
+  const units = out.filter((n) => !done.has(n)).map((n) => out.filter((m) =>
     !done.has(m) && (m === n || rs.get(n)!.has(m) && rs.get(m)!.has(n)))
     .map((m) => {
       done.add(m);
-      return id.get(m)!;
+      return m;
     }));
+  const cut = new Set([...cuts].map((d) =>
+    d.replace(/[^A-Za-z0-9_]/g, "_").toUpperCase()));
+  const lone = new Set(units.filter((u) => u.length === 1).map((u) => u[0]));
+  const gates = units.filter((u) => u.length > 1
+    && u.some((n) => cut.has(stem(n)))).map((u) => out.filter((m) =>
+    u.includes(m) || lone.has(m) && u.some((n) => rs.get(n)!.has(m))));
+  const ids = (us: string[][]): number[][] =>
+    us.map((u) => u.map((m) => id.get(m)!));
+  return { units: ids(units), gates: ids(gates) };
+}
+
+// The C with its gates set: the fids of a gate take turns, a slot each in
+// flow order, and a lane whose fid's slot is not the turn's waits (the work
+// loop, bend2/comp.ts). The lanes of a SIMD group run their loop in step,
+// and each turn costs the group every case its lanes are at: a def fused
+// into its caller made them wait for one another at the end of each
+// branch, and cut into segments they drift apart, one at the walk while
+// another shades. Bendcraft's frame on an M5 at 1470x796 and 1920x1080 read
+// 41 and 67 ms whole, 51 and 79 with its three cuts in one kernel, and 43
+// and 68 with those segments taking turns. A cycle no cut made stays as it
+// is: Slash Boss whole lost a frame in twenty-five with its tree's thirteen
+// fids taking turns.
+function gated(c: string, gates: number[][]): string {
+  const row = (nm: string): RegExp =>
+    new RegExp(`^(CONSTV u8 ${nm}\\[\\] = \\{ )(.*)( \\};)$`, "m");
+  const gate = row("FID_GATE_T").exec(c)![2].split(", ").map(Number);
+  const turn = gate.map(() => 1);
+  gates.filter((u) => u.length < 256).forEach((u) =>
+    u.forEach((k, i) => {
+      gate[k] = i + 1;
+      turn[k] = u.length;
+    }));
+  return c.replace(row("FID_GATE_T"), `$1${gate.join(", ")}$3`)
+    .replace(row("FID_TURN_T"), `$1${turn.join(", ")}$3`);
 }
 
 // The run's groups, a kernel each: the units in flow order, a group taking
@@ -4077,33 +4116,38 @@ function mirror(c: string): boolean {
 // three cuts in one kernel and 65 in the six kernels.
 export function webgpu_page(c: string, dir: string, cc: string,
   recompile: (cuts: Set<string>) => string): { c: string; glue: string }[] {
-  const whole = { c, glue: glue_of(c, dir, "webgpu.c",
-    ast_of(c, dir, cc, false)) };
-  const cuts = new Set<string>();
-  for (;;) {
+  const rt = ["ENTER", "EXIT", "CLO_APPLY", "IO_EMIT"];
+  const flow = (c: string) => {
     const fids = new Map([...c.matchAll(/^#define FID_(\w+) (\d+)$/gm)].map(
       (m): [string, number] => [m[1], Number(m[2])]));
     const host = [...c.matchAll(/^#if !DEVICE\n\s*WL_CASE\(FID_(\w+)\)/gm)]
       .map((m) => m[1]);
-    const rt = ["ENTER", "EXIT", "CLO_APPLY", "IO_EMIT"];
     const dev = [...fids].filter(([k]) => !host.includes(k) && !rt.includes(k));
-    const ks = dev.map(([, v]) => v);
-    const every = rt.map((k) => fids.get(k)!);
-    const spun = new Map([...c.matchAll(/^\/\/ (\S+)\n\w+ Term (spin_\d+)\(/gm)]
-      .map((m): [string, string] => [m[2], m[1]]));
-    const ast = ast_of(c, dir, cc, true);
-    const cs = cases_of(ast, HELPERS(mirror(c)), ks, every);
-    const more = ks.filter((k) => cs.cost(cs.runs.get(k)!) > ROOM).map((k) =>
+    const f = flow_of(c, dev, cuts);
+    return { c: gated(c, f.gates), units: f.units, ks: dev.map(([, v]) => v),
+      every: rt.map((k) => fids.get(k)!) };
+  };
+  const cuts = new Set<string>();
+  let p = flow(c);
+  const whole = { c: p.c, glue: glue_of(p.c, dir, "webgpu.c",
+    ast_of(p.c, dir, cc, false)) };
+  for (;;) {
+    const spun = new Map([...p.c.matchAll(
+      /^\/\/ (\S+)\n\w+ Term (spin_\d+)\(/gm)].map((m): [string, string] =>
+      [m[2], m[1]]));
+    const ast = ast_of(p.c, dir, cc, true);
+    const cs = cases_of(ast, HELPERS(mirror(p.c)), p.ks, p.every);
+    const more = p.ks.filter((k) => cs.cost(cs.runs.get(k)!) > ROOM).map((k) =>
       cut_of(cs, cs.runs.get(k)!, (f) =>
         spun.get(/^c_(spin_\d+)(_|$)/.exec(f)?.[1] ?? "")))
       .filter((d): d is string => d !== undefined && !cuts.has(d));
     if (more.length === 0) {
-      const gs = packed(cs, flow_of(c, dev), every);
-      return [whole, { c, glue: glue_of(c, dir, "webgpu.d3d.c",
-        gs.length > 1 ? ast : ast_of(c, dir, cc, false), gs) }];
+      const gs = packed(cs, p.units, p.every);
+      return [whole, { c: p.c, glue: glue_of(p.c, dir, "webgpu.d3d.c",
+        gs.length > 1 ? ast : ast_of(p.c, dir, cc, false), gs) }];
     }
     more.forEach((d) => cuts.add(d));
-    c = recompile(cuts);
+    p = flow(recompile(cuts));
   }
 }
 

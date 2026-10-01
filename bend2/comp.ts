@@ -2932,7 +2932,8 @@ function compile_reqs(fl: File): void {
   }
 }
 
-const TABLES = ["CID_ARITY_T", "CID_HOT_T", "FID_ARITY_T", "FID_FLAG_T", "FID_RESW_T"];
+const TABLES = ["CID_ARITY_T", "CID_HOT_T", "FID_ARITY_T", "FID_FLAG_T", "FID_RESW_T",
+  "FID_GATE_T", "FID_TURN_T"];
 
 // The datatypes whose constructors the runtime or the elaborator lays itself.
 const RUNTIME_ADTS = ["Sigma", "String", "Word.Con", "IO.OP", "Result",
@@ -2997,6 +2998,10 @@ function compile_tables(fl: File, entries: Seg[]): string[] {
     | Number(def_unit(fl, s.def) && !wild.has(s.fid)) << 2));
   table("FID_RESW_T", entries.map((s) =>
     s.frame === null ? 0 : s.params.length - s.frame.at.length));
+  // A page's gates (bend2/wgsl.ts), none as compiled; EXIT and ENTER have
+  // none.
+  table("FID_GATE_T", [...entries.map(() => 0), 0, 0]);
+  table("FID_TURN_T", [...entries.map(() => 1), 1, 1]);
   table("CID_ARITY_T", [...fl.cids.values()]);
   table("CID_HOT_T", [...fl.cids.keys()].map((k) => Number(fl.hot.has(k))));
   // A bang's task words its def borrows, as (fid, word) pairs: the caller
@@ -3797,6 +3802,12 @@ static const char* CLI_HELP =
 #define fid_unit(x) ((bool)(FID_FLAG_T[x] & 4))
 
 #define fid_seqk(x) (fid_resw(x) != 0)
+
+// A page's gate: the fid's slot among the fid_turn slots that take turns
+// in the work loop, or none (gated, bend2/wgsl.ts).
+#define fid_gate(x) ((u32)FID_GATE_T[x])
+
+#define fid_turn(x) ((u32)FID_TURN_T[x])
 
 #define fid_resw(x) ((u32)FID_RESW_T[x])
 
@@ -4684,6 +4695,11 @@ static Reply work_loop(Env e, Stk sp, Term t, u32 seq) {
   if (err_spun(e.mem, &wpoll)) {
     return 0;
   }
+#ifdef WG_FUEL
+  if (fid_gate(fid) != 0 && fid_gate(fid) != 1 + wpoll % fid_turn(fid)) {
+    continue;
+  }
+#endif
   switch (fid) {
 #else
   return WL_FID_ENTER(WL_ALL);
