@@ -170,7 +170,7 @@ const WG_DEFS = `
 #define WG_ROUND 8
 #define WG_ORD   9
 #define WG_PACK  10
-#define WG_PR0   11
+#define WG_PHI   11
 #define WG_PTOP  12
 #define WG_KEEP  13
 #define WG_WIN   14
@@ -213,8 +213,9 @@ const WG_DEFS = `
 // Mac froze, 2026-09-23, while a page's heap ran out bang after bang).
 //
 // Once the root is done, the rounds pack: they copy what the root's words
-// reach into R, from the first page the rounds left unused, so the host
-// reads R alone. A job is a word to copy and where to (src << 32 | dst). A
+// reach into R, down from the corpus's end as the pack found it (WG_PHI),
+// so the host reads R alone, and from where it can tell before the bang
+// (webgpu_js_run). A job is a word to copy and where to (src << 32 | dst). A
 // lane walks a job's nodes depth first, as many as a budget, and queues
 // the rest, so a tree spreads a round at a time and a job's nodes lie
 // together in R. A shared cell is copied by the lane that claims its high
@@ -240,12 +241,12 @@ static bool wg_kept(Corpus H, Term t) {
 }
 
 static Loc wg_room(Corpus H, u32 words, Loc r0, Loc end) {
-  Loc r = r0 + a32_add(a32_at(H, WG_PTOP), words);
-  if (r + words > end) {
+  u32 top = a32_add(a32_at(H, WG_PTOP), words) + words;
+  if (r0 + top > end) {
     err_post(H, ERR_HEAP);
     return 0;
   }
-  return r;
+  return end - top;
 }
 
 // A job's nodes, depth first from the one at s for d, WG_BUDGET at most,
@@ -408,7 +409,7 @@ static void wg_pack(Corpus H, u64 job, Loc r0, Loc end) {
 static void wg_roots(Corpus H) {
   u32 n = 0;
   a32_store(a32_at(H, WG_PACK), 1);
-  H[WG_PR0] = HEAP_OFF + ((Loc)a32_load(a32_at(H, H_BUMP)) << PAGE_BITS);
+  H[WG_PHI] = HEAP_OFF + ((Loc)a32_load(a32_at(H, H_CAP)) << PAGE_BITS);
   for (u32 j = 0; j < WL_RETW && j + 1 < a32_load(a32_at(H, H_ROOT_DONE)); j += 1) {
     Loc w = H_ROOT_WORD + j;
     if (!term_triv(H[w])) {
@@ -554,8 +555,8 @@ static void wg_packs(Corpus H, u32 i) {
   }
   u32 n    = a32_load(a32_at(H, WG_NIN));
   u32 side = a32_load(a32_at(H, WG_SIDE));
-  Loc r0   = H[WG_PR0];
-  Loc end  = HEAP_OFF + ((Loc)a32_load(a32_at(H, H_CAP)) << PAGE_BITS);
+  Loc r0   = HEAP_OFF + ((Loc)a32_load(a32_at(H, H_BUMP)) << PAGE_BITS);
+  Loc end  = H[WG_PHI];
   for (u32 j = a32_add(a32_at(H, WG_GRAB), 1); j < n && !err_seen(H);
     j = a32_add(a32_at(H, WG_GRAB), 1)) {
     wg_pack(H, wg_q(H, side)[j], r0, end);
@@ -3132,6 +3133,7 @@ typedef struct {
   u32    heap;
   u32    page;
   u32    words;
+  u32    res;
 } GpuReq;
 
 typedef struct {
@@ -3203,7 +3205,8 @@ EM_JS(void, webgpu_js_open, (const char* src, const char* src_run,
     var dev = await ad.requestDevice({ requiredLimits: {
       maxBufferSize: L.maxBufferSize,
       maxStorageBufferBindingSize: L.maxStorageBufferBindingSize } });
-    var G = { dev: dev, bad: null, ks: {}, ords: {}, stat: [0, 0, 0] };
+    var G = { dev: dev, bad: null, ks: {}, ords: {}, res: {},
+      stat: [0, 0, 0] };
     dev.addEventListener("uncapturederror", function(ev) {
       G.bad = G.bad || ev.error.message;
       console.error("bend: WebGPU: " + ev.error.message);
@@ -3274,6 +3277,22 @@ EM_JS(void, webgpu_js_open, (const char* src, const char* src_run,
     };
     G.pix = pix * 8;
     G.groups = groups * 64 / wg;
+    // What comes back is read through one buffer, bytes at least. A !'s
+    // result read with its header stays mapped there (G.got) until the
+    // host asks for it.
+    G.back = function(bytes) {
+      if (G.got) {
+        G.rb.unmap();
+        G.got = null;
+      }
+      if (!G.rb || G.rb.size < bytes) {
+        if (G.rb) {
+          G.rb.destroy();
+        }
+        G.rb = dev.createBuffer({ size: Math.max(bytes, 1 << 20),
+          usage: U.MAP_READ | U.COPY_DST });
+      }
+    };
     // Direct3D takes seconds to minutes to compile a program's shader, off
     // the page's thread: the program waits a second for it (or the URL's
     // ?grace= milliseconds: a run that measures the GPU waits it out), then
@@ -3350,6 +3369,12 @@ EM_JS(void, webgpu_js_open, (const char* src, const char* src_run,
 // a slot a kid, and the later ones keep the order of the fastest. A heap
 // past three quarters of its cap between two submits grows fourfold, the
 // whole corpus carried over (G.make), and the device's cap with it.
+// The result rides the same submit: the pack leaves it under the corpus's
+// end, so as many bytes there as the last bang of the function gave, and an
+// eighth more, are copied behind the header and mapped with it, and the
+// host's read of a result that fits finds it mapped (G.got). A read of its
+// own is a second trip to the browser's GPU process: 3 to 4 ms on a
+// visitor's NVIDIA on Linux, of a 19 ms frame of Bendcraft.
 // G.stat counts the bangs, their rounds and their milliseconds, for a page
 // that measures.
 EM_JS(void, webgpu_js_run, (GpuReq* q), {
@@ -3376,10 +3401,6 @@ EM_JS(void, webgpu_js_run, (GpuReq* q), {
     var ord = o.n < 4 ? o.n & 1 : Number(o.t[1] < o.t[0]);
     dq.writeBuffer(G.M, w(19) * 8, new Uint32Array([ord]));
     var t0 = performance.now();
-    if (!G.head || G.head.size < bw) {
-      G.head = G.dev.createBuffer({ size: bw,
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    }
     enc.clearBuffer(G.M, w(13) * 8, w(14) * 8);
     enc.clearBuffer(G.P, w(13) * 8, w(14) * 8);
     for (var k = G.ks[w(18)] || 16; !G.bad; k = Math.min(k * 2, 256)) {
@@ -3395,17 +3416,31 @@ EM_JS(void, webgpu_js_run, (GpuReq* q), {
         });
       }
       pass.end();
-      enc.copyBufferToBuffer(G.M, 0, G.head, 0, bw);
+      var hi = (w(20) + Math.floor((w(22) - w(20)) / w(21)) * w(21)) * 8;
+      var room = Math.min(G.res[w(18)] || 0, hi);
+      G.back(bw + room);
+      enc.copyBufferToBuffer(G.M, 0, G.rb, 0, bw);
+      if (room > 0) {
+        enc.copyBufferToBuffer(G.M, hi - room, G.rb, bw, room);
+      }
       dq.submit([enc.finish()]);
-      await G.head.mapAsync(GPUMapMode.READ, 0, bw);
-      var h = new Uint32Array(G.head.getMappedRange(0, bw));
+      await G.rb.mapAsync(GPUMapMode.READ, 0, bw + room);
+      var m = G.rb.getMappedRange(0, bw + room);
+      var h = new Uint32Array(m, 0, bw / 4);
       HEAPU32.set(h, w(16) >> 2);
       var stop = h[2 * w(15)] !== 0;
       var used = h[2 * w(15) + 2] + 1;
       var bump = h[0];
       var cap = h[2];
-      G.head.unmap();
+      var len = h[2 * w(23) + 2] * 8;
+      if (stop && len > 0 && len <= room && h[2 * w(23)] * 8 === hi) {
+        G.got = { at: hi - len,
+          view: new Uint8Array(m, bw + room - len, len) };
+      } else {
+        G.rb.unmap();
+      }
       if (stop) {
+        G.res[w(18)] = Math.ceil(len * 9 / 32768) * 4096;
         var ms = performance.now() - t0;
         G.ks[w(18)] = Math.min(used, 256);
         G.stat = [G.stat[0] + 1, G.stat[1] + used, G.stat[2] + ms];
@@ -3448,13 +3483,12 @@ EM_JS(void, webgpu_js_read, (GpuReq* q), {
     Atomics.notify(HEAP32, q >> 2);
   };
   (async function() {
-    if (!G.rb || G.rb.size < n) {
-      if (G.rb) {
-        G.rb.destroy();
-      }
-      G.rb = G.dev.createBuffer({ size: Math.max(n, 1 << 20),
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    if (G.got && G.got.at === at && G.got.view.length === n) {
+      HEAPU8.set(G.got.view, to);
+      G.back(0);
+      return end(G.bad ? 2 : 1);
     }
+    G.back(n);
     var enc = G.dev.createCommandEncoder();
     enc.copyBufferToBuffer(G.M, at, G.rb, 0, n);
     G.dev.queue.submit([enc.finish()]);
@@ -3481,13 +3515,7 @@ EM_JS(void, webgpu_js_window, (GpuReq* q, u32 lo, u32 hi, u32 a, u32 b,
     Atomics.notify(HEAP32, q >> 2);
   };
   (async function() {
-    if (!G.rb || G.rb.size < n) {
-      if (G.rb) {
-        G.rb.destroy();
-      }
-      G.rb = G.dev.createBuffer({ size: Math.max(n, 1 << 20),
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    }
+    G.back(n);
     var enc = G.band(lo, hi, a, b);
     enc.copyBufferToBuffer(G.M, G.pix, G.rb, 0, n);
     G.dev.queue.submit([enc.finish()]);
@@ -3839,6 +3867,7 @@ static void gpu_pass(u32 f) {
     q->heap       = HEAP_OFF;
     q->page       = PAGE_LEN;
     q->words      = gpu_words;
+    q->res        = WG_PHI;
     gpu_ask(q, true);
     gpu_words = q->words;
   } while ((u32)gpu_head[H_ERROR_CODE] == ERR_HEAP && gpu_grow(gpu_most));
@@ -3850,8 +3879,9 @@ static void gpu_pass(u32 f) {
     err_fail("frontier drained without a result");
   }
   u64 len = (u32)gpu_head[WG_PTOP];
-  Loc r0  = (u32)gpu_head[WG_PR0];
-  gpu_peak = r0 + len > gpu_peak ? r0 + len : gpu_peak;
+  Loc r0  = (u32)gpu_head[WG_PHI] - len;
+  Loc top = HEAP_OFF + ((Loc)(u32)gpu_head[H_BUMP] << PAGE_BITS);
+  gpu_peak = top + len > gpu_peak ? top + len : gpu_peak;
   if (len > 0) {
     gpu_read(r0, len);
   }
@@ -3867,7 +3897,7 @@ static void gpu_pass(u32 f) {
   s->val     = out.val;
   s->key_cap = out.key_cap;
   if (keep) {
-    gpu_live = r0;
+    gpu_live = top;
   }
   a32_store_rel(a32_at(H, H_ROOT_DONE), done);
 }
