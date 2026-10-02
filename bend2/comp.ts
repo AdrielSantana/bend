@@ -3804,7 +3804,9 @@ static const char* CLI_HELP =
 #define fid_seqk(x) (fid_resw(x) != 0)
 
 // A page's gate: the fid's slot among the fid_turn slots that take turns
-// in the work loop, or none (gated, bend2/wgsl.ts).
+// in the work loop, or none (gated, bend2/wgsl.ts). The turn is the work
+// loop's own count, which a group's lanes share: a segment's loop of its
+// own turns for one lane alone.
 #define fid_gate(x) ((u32)FID_GATE_T[x])
 
 #define fid_turn(x) ((u32)FID_TURN_T[x])
@@ -4690,13 +4692,15 @@ static Reply work_loop(Env e, Stk sp, Term t, u32 seq) {
 #if DEVICE
   Fid fid   = FID_ENTER;
   u32 wpoll = 0;
+  u32 wturn = 0;
   WL_UNPARK
   for (;;) {
   if (err_spun(e.mem, &wpoll)) {
     return 0;
   }
 #ifdef WG_FUEL
-  if (fid_gate(fid) != 0 && fid_gate(fid) != 1 + wpoll % fid_turn(fid)) {
+  wturn += 1;
+  if (fid_gate(fid) != 0 && fid_gate(fid) != 1 + wturn % fid_turn(fid)) {
     continue;
   }
 #endif
