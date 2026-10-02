@@ -2098,10 +2098,15 @@ function fn_body(f: Fn, d: N): void {
 // functions only it reaches; and TAB's words. The run is one kernel of
 // every fid, or with gs, the groups of fids of Direct3D's program
 // (webgpu_page), a kernel a group, run_0.., and for one group a copy made
-// to inline within BUDGET (run_d3d).
-function device_of(ast: N, helpers: string, gs?: Set<number>[])
-  : { code: string; run: string; tab: number[] } {
-  const u = unit_new(ast);
+// to inline within BUDGET (run_d3d). With like, TAB goes on from like's,
+// its tables where like's run reads them.
+type Device = { code: string; run: string; tab: number[];
+  tabs: Map<string, number> };
+
+function device_of(ast: N, helpers: string, gs?: Set<number>[],
+  like?: Device): Device {
+  const u = { ...unit_new(ast), ...like && { tab: like.tab,
+    tabs: like.tabs } };
   ["wg_plan", "wg_packs", "wg_window"].forEach((f) =>
     inst_of(u, f, []));
   inst_of(u, "err_fuel", [undefined, undefined]);
@@ -2132,7 +2137,7 @@ function device_of(ast: N, helpers: string, gs?: Set<number>[])
     ? `struct ${ty_wgsl(t)} { ${t.fs.map((x) => `f_${x.name}: `
       + ty_wgsl(x.t)).join(", ")} }\n` : "");
   return { code: recs.join("") + [...fns.values()].join("\n"), run,
-    tab: u.tab };
+    tab: u.tab, tabs: u.tabs };
 }
 
 // Its functions translated, by instance.
@@ -3172,8 +3177,8 @@ static u64    gpu_live;
 #define gpu_load(b)
 
 EM_JS(void, webgpu_js_open, (const char* src, const char* src_run,
-  const u32* tab, u32 n, GpuReq* q, u32* ready, u32 win, u32 pix, u32 least,
-  u32 start, u32 groups),
+  const char* src_one, const u32* tab, u32 n, GpuReq* q, u32* ready, u32 win,
+  u32 pix, u32 least, u32 start, u32 groups),
   {
   var end = function(v, why) {
     if (why) {
@@ -3313,8 +3318,8 @@ EM_JS(void, webgpu_js_open, (const char* src, const char* src_run,
       Module.bendOn = on;
       Atomics.store(HEAP32, ready >> 2, v);
     };
-    var compiled = (async function() {
-      var mod = dev.createShaderModule({ code: (UTF8ToString(src) + text)
+    var build = async function(run, names) {
+      var mod = dev.createShaderModule({ code: (UTF8ToString(src) + run)
         .split("workgroup_size(64)").join("workgroup_size(" + wg + ")") });
       var bad = (await mod.getCompilationInfo()).messages.filter(function(m) {
         return m.type === "error";
@@ -3322,21 +3327,60 @@ EM_JS(void, webgpu_js_open, (const char* src, const char* src_run,
       if (bad.length > 0) {
         throw "the WGSL fails at " + bad[0].lineNum + ": " + bad[0].message;
       }
-      var pipe = function(name, bs) {
+      return Promise.all(names.map(function(name) {
         return dev.createComputePipelineAsync({ compute: { module: mod,
           entryPoint: name }, layout: dev.createPipelineLayout({
-          bindGroupLayouts: bs }) });
+          bindGroupLayouts: [b0] }) });
+      }));
+    };
+    // A split program's run compiles again as one kernel while the split
+    // one runs, and takes its place at a bang's edge: on a visitor's NVIDIA
+    // Ampere on Linux Bendcraft's frame at 512x512 is 13.1 ms of GPU in
+    // seven kernels and 7.8 in one, which took 48 s to compile where the
+    // seven took 15, and under a second each from the browser's cache. Only
+    // where a driver is known to take it, Linux so far: Direct3D's has hung
+    // a device on a kernel too large, and a device lost takes the program
+    // with it. ?one=1 tries it anywhere, ?one=0 nowhere; a device lost
+    // while it compiled is remembered, and the page does not try again. A
+    // program that waits for its shader (?grace) waits for this one too.
+    var tier = async function(on) {
+      var key = "bend-one:" + location.pathname;
+      var mark = function(v) {
+        try {
+          return v ? localStorage.setItem(key, v) : localStorage.getItem(key);
+        } catch (e) {
+          return null;
+        }
       };
-      var ps = await Promise.all([pipe("plan", [b0]), pipe("pack", [b0]),
-        pipe("window", [b0])].concat(runs.map(function(f) {
-          return pipe(f, [b0]);
-        })));
+      var one = UTF8ToString(src_one);
+      var want = url.get("one") || (/X11; Linux/.test(navigator.userAgent)
+        && !mark() ? "1" : "0");
+      if (want !== "1" || !/fn run_0/.test(one)) {
+        return;
+      }
+      var open = true;
+      dev.lost.then(function() {
+        if (open) {
+          mark("lost");
+        }
+      });
+      Module.bendOn = on + ", one kernel compiling";
+      G.next = await build(one, ["run_0"]);
+      open = false;
+      Module.bendOn = on + ", one kernel after " + secs();
+    };
+    var compiled = build(text, ["plan", "pack", "window"].concat(runs))
+      .then(function(ps) {
       [G.plan, G.pack, G.win] = ps;
       G.runs = ps.slice(3);
-    })().then(function() {
-      set(1, "the ! on " + [ad.info.vendor, ad.info.architecture,
+      var on = "the ! on " + [ad.info.vendor, ad.info.architecture,
         ad.info.description].filter(Boolean).join(" ") + ", compiled in "
-        + secs());
+        + secs();
+      set(1, on);
+      return tier(on).catch(function(e) {
+        Module.bendOn = on;
+        console.warn("bend: one kernel: " + e);
+      });
     }, function(e) {
       set(2, "the ! on the cores: " + e);
       console.warn("bend: " + Module.bendOn);
@@ -3387,6 +3431,13 @@ EM_JS(void, webgpu_js_run, (GpuReq* q), {
   (async function() {
     var dq = G.dev.queue;
     var bw = w(17) * 8;
+    if (G.next) {
+      G.runs = G.next;
+      G.next = null;
+      G.ks = {};
+      G.ords = {};
+    }
+    var runs = G.runs;
     var enc = G.dev.createCommandEncoder();
     for (var i = 0; i < 4; i += 1) {
       var p = w(2 + 3 * i);
@@ -3409,7 +3460,7 @@ EM_JS(void, webgpu_js_run, (GpuReq* q), {
         pass.setPipeline(G.plan);
         pass.setBindGroup(0, G.g0);
         pass.dispatchWorkgroups(1);
-        G.runs.concat([G.pack]).forEach(function(k) {
+        runs.concat([G.pack]).forEach(function(k) {
           pass.setPipeline(k);
           pass.setBindGroup(0, G.g0);
           pass.dispatchWorkgroups(G.groups);
@@ -3556,7 +3607,8 @@ static void gpu_ask(GpuReq* q, bool run) {
 
 static bool gpu_probe(void) {
   MAIN_THREAD_ASYNC_EM_ASM({ webgpu_js_open($0, $1, $2, $3, $4, $5, $6,
-    $7, $8, $9, $10); }, GPU_SRC, GPU_RUN, GPU_TAB, sizeof GPU_TAB / 4,
+    $7, $8, $9, $10, $11); }, GPU_SRC, GPU_RUN, GPU_ONE, GPU_TAB,
+    sizeof GPU_TAB / 4,
     &gpu_req, &gpu_compiled, WG_WIN, (u32)wg_qat(2),
     (u32)(GPU_IMG + CUBE * PAGE_LEN), (u32)GPU_START, (u32)(LANES / 64));
   bool ok = gpu_wait(&gpu_req);
@@ -4142,8 +4194,10 @@ function mirror(c: string): boolean {
 // (recompiled without fusing the defs cut_of names) until every fid's case
 // fits ROOM, its run a kernel a group of fids. A cut is a task's frame at
 // every call and a kernel left is a park, which Metal pays for nothing:
-// Bendcraft's frame on an M5 at 1470x796 reads 39 ms whole, 50 with the
-// three cuts in one kernel and 65 in the six kernels.
+// Bendcraft's frame on an M5 at 1470x796 reads 41 ms whole, 44 with the
+// three cuts in one kernel and 63 in the six kernels. So a split program
+// also carries its run as that one kernel (GPU_ONE), for a page to move to
+// once a driver has compiled it (webgpu_js_open).
 export function webgpu_page(c: string, dir: string, cc: string,
   recompile: (cuts: Set<string>) => string): { c: string; glue: string }[] {
   const rt = ["ENTER", "EXIT", "CLO_APPLY", "IO_EMIT"];
@@ -4173,8 +4227,10 @@ export function webgpu_page(c: string, dir: string, cc: string,
       .filter((d): d is string => d !== undefined && !cuts.has(d));
     if (more.length === 0) {
       const gs = packed(cs, p.units, p.every);
-      return [whole, { c: p.c, glue: glue_of(p.c, dir, "webgpu.d3d.c",
-        gs.length > 1 ? ast : ast_of(p.c, dir, cc, false), gs) }];
+      const one = ast_of(p.c, dir, cc, false);
+      return [whole, { c: p.c, glue: gs.length > 1
+        ? glue_of(p.c, dir, "webgpu.d3d.c", ast, gs, one)
+        : glue_of(p.c, dir, "webgpu.d3d.c", one, gs) }];
     }
     more.forEach((d) => cuts.add(d));
     p = flow(recompile(cuts));
@@ -4182,11 +4238,15 @@ export function webgpu_page(c: string, dir: string, cc: string,
 }
 
 // A program's glue, written as name: GPU_SRC (what plan, pack and window
-// reach), GPU_RUN (its run) and TAB's words; and its path.
+// reach), GPU_RUN (its run), GPU_ONE (the run of whole, the same program
+// with no groups, as one kernel over the same GPU_SRC and the same tables
+// in TAB; empty without it, or if its GPU_SRC would differ) and TAB's
+// words; and its path.
 function glue_of(c: string, dir: string, name: string, ast: N,
-  gs?: Set<number>[]): string {
+  gs?: Set<number>[], whole?: N): string {
   const helpers = HELPERS(mirror(c));
   const dev = device_of(ast, helpers, gs);
+  const one = whole && device_of(whole, helpers, undefined, dev);
   const tab = dev.tab.length > 0 ? dev.tab : [0];
   const src = KERNELS(tab.length) + helpers + "\n" + dev.code;
   const glue = path.join(dir, name);
@@ -4194,6 +4254,8 @@ function glue_of(c: string, dir: string, name: string, ast: N,
     JSON.stringify(l + "\n")).join("\n") + ";\n\n";
   fs.writeFileSync(glue, "static const char GPU_SRC[] =\n" + str(src)
     + "static const char GPU_RUN[] =\n" + str(dev.run)
+    + "static const char GPU_ONE[] =\n"
+    + str(one?.code === dev.code ? one.run : "")
     + "static const u32 GPU_TAB[] = { " + tab.join(", ") + " };\n" + GLUE);
   return glue;
 }
