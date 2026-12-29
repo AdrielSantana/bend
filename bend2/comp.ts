@@ -2094,6 +2094,28 @@ function emit_open(k: Name): [Scope, Val[]] {
   return [{ ...sc, seg: seg_new(k, ret, vals), def: k }, vals];
 }
 
+// whether every box of A's layout is an Array, which holds no subterm
+function ty_flat(A: HTerm | null): boolean {
+  const t = ty_adt(A);
+  const lay = lay_of(A);
+  const tld = t === null ? undefined : tld_of(t.k);
+  return !lay.ks.includes("box") || t?.k === "Array" || lay !== BOX
+    && tld?.$ === "ADT" && tld.c.every((c) =>
+      ctr_doms(c, t!.x).every((F) => ty_flat(F)));
+}
+
+// A loop of a checked def whose one Nat is all it can descend on (the
+// rest flat) ends within that Nat's turns: it reads the error word once,
+// on entry. A loop over a structure polls every turn, since a lane out
+// of heap builds cycles at HEAP_OFF.
+function nat_bound(k: Name): boolean {
+  const { live, lays } = fun_of(k);
+  const tld = tld_of(k);
+  return tld?.$ === "Def" && tld.u !== true
+    && lays.flatMap((l) => l.ks).filter((x) => x === "w64").length === 1
+    && live.every(([, , A]) => ty_flat(A));
+}
+
 function emit_native(sc: Scope, k: Name): string {
   const name = name_id("spin_", k);
   memo(FL.units, "spin " + k, (n) => unit_new(n, () => {
@@ -2101,9 +2123,10 @@ function emit_native(sc: Scope, k: Name): string {
     const seg = Object.assign(sl.seg, { fid: name, native: true });
     emit_body(sl, fun_of(k).h!, tld_of(k).T, vals,
       val_new(seg.ret.ks.map((_, j) => `o[${j}]`), seg.ret));
-    const body = [...seg_text(["u32 wpoll = 0;", ...seg.ks.flatMap((kd, i) =>
-      arr_q(kd) ? [`Term h${i} = r${i};`] : []), ...seg_take(seg), "WL_SPIN"],
-      1), ...seg_text(seg.lines, 2), "  break;", "  }", "  return 1;", "}"];
+    const bound = seg.spin && nat_bound(k);
+    const body = [...seg_text([...bound ? [] : ["u32 wpoll = 0;"],
+      ...seg.ks.flatMap((kd, i) => arr_q(kd) ? [`Term h${i} = r${i};`] : []),
+      ...seg_take(seg), bound ? "WL_LOOP" : "WL_SPIN"], 1), ...seg_text(seg.lines, 2), "  break;", "  }", "  return 1;", "}"];
     const text = body.join("\n");
     const q = text.length + 1 < SPIN_FAR ? "INLINE"
       : seg.spin && /\bf32_(?:unbox|rewrap)\(/.test(text) ? "FAR" : "DFAR";
@@ -3265,6 +3288,7 @@ using namespace metal;
 #define WL_DYN(F)  __attribute__((musttail)) return wl_tab[F](WL_ALL)
 #endif
 #define WL_SPIN     for (;;) { if (err_spun(e.mem, &wpoll)) { return 0; }
+#define WL_LOOP     if (err_seen(e.mem)) { return 0; } for (;;) {
 #define WL_SPUN     } break;
 #define WL_AGAIN(F) continue
 
