@@ -26,7 +26,7 @@ import * as lib from "./_lib";
 // Types
 // =====
 
-type Test = {
+export type Test = {
   name: string;
   src: string;
   want: string;
@@ -67,11 +67,17 @@ function test_read(dir: string, file: string): Test {
     want: tidy(want), main: /^(def|law) main(\(|:)/m.test(src), lanes };
 }
 
-function tidy(text: string): string {
+// the tests of some namespaces, or of all
+export function tests_read(dirs = fs.readdirSync(TESTS).sort()): Test[] {
+  return dirs.flatMap((dir) => fs.readdirSync(path.join(TESTS, dir))
+    .filter((f) => f.endsWith(".bend")).sort().map((f) => test_read(dir, f)));
+}
+
+export function tidy(text: string): string {
   return text.replace(/[ \t]+$/gm, "").trim();
 }
 
-function test_path(t: Test): string {
+export function test_path(t: Test): string {
   return t.name.replace("_", "/") + ".bend";
 }
 
@@ -80,7 +86,7 @@ function test_fails(t: Test): boolean {
   return FAILS.test(t.want);
 }
 
-function test_runs(shard: Test[]): Test[] {
+export function test_runs(shard: Test[]): Test[] {
   return shard.filter((t) => t.main && t.lanes.length > 0 && !test_fails(t));
 }
 
@@ -306,9 +312,7 @@ async function state_run(): Promise<Fail[]> {
 // ====
 
 if (import.meta.main) {
-  const tests = fs.readdirSync(TESTS).sort().flatMap((dir) =>
-    fs.readdirSync(path.join(TESTS, dir)).filter((f) => f.endsWith(".bend"))
-      .sort().map((f) => test_read(dir, f)));
+  const tests = tests_read();
   const state = state_run();
   const nodes = await lib.node_lock();
   // Every test's source goes to every shard: a test may import another,

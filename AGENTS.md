@@ -35,6 +35,9 @@ lines its run must print, and the gates run on the mini cluster.
                         64k, README 4k, GUIDE 8k); only Taelin changes them
     gates/ping.ts       the installer, the compiled bend, its daily version
                         check and a release, on a localhost hub
+    gates/page.ts       the page target (`--library`) in a headless Chrome on this
+                        machine, no cluster: the tests, a window, the pool's
+                        stress, a page that stalls, hides or leaves
     gates/safe.ts       bend2's verdict against BendTT's, per file, on the
                         minis: `tests` or `hub` (a BendHub store, $SAFE_HUB)
     gates/_run.ts       the four gates with --gate
