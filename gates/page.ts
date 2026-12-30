@@ -15,7 +15,8 @@
 //                  stalls, hides or leaves, and errors with a window open
 //   gpu [name]     programs whose `!` must run on the device, by run()'s
 //                  gpu: "any", on SwiftShader, the only adapter a page here
-//                  is let have
+//                  is let have: it compiles a program's shader for half a
+//                  minute or more, so all of them want LIMIT=900
 //
 // A part has $LIMIT seconds, 150 when none is said, then all of it is killed.
 // It builds $JOBS programs at a time, half as many as the cores.
@@ -42,7 +43,7 @@ type Tab = { send: Send; run: (code: string) => Promise<any> };
 
 const LIMIT = Number(process.env.LIMIT ?? 150);
 
-const JOBS = Number(process.env.JOBS ?? os.availableParallelism() / 2);
+const JOBS = Math.ceil(Number(process.env.JOBS ?? os.availableParallelism() / 2));
 
 const CHROME = process.env.CHROME
   ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -69,7 +70,7 @@ const GUARD = `if (globalThis.GPUAdapter) {
     return requestDevice.apply(this, xs);
   };
   GPUComputePassEncoder.prototype.dispatchWorkgroups = function (...xs) {
-    told ||= new BroadcastChannel("dispatch").postMessage(0) ?? true;
+    told ||= new BroadcastChannel(import.meta.url).postMessage(0) ?? true;
     return dispatchWorkgroups.apply(this, xs);
   };
 }
@@ -81,13 +82,14 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>page</title>
 <style>body { margin: 20px }</style><input id="other"><br><canvas id="c"></canvas>
 <script>
 let lines = [], code = null, stop = null, dispatched = false;
-new BroadcastChannel("dispatch").onmessage = () => dispatched = true;
 async function go(name, options) {
   const own = lines = [];
   const say = (text) => own.push(text.trimEnd());
   stop = new AbortController();
   code = null;
-  const { run } = await import("./" + encodeURIComponent(name) + ".wasm.js");
+  const at = new URL(encodeURIComponent(name) + ".wasm.js", location).href;
+  new BroadcastChannel(at).onmessage = () => dispatched = true;
+  const { run } = await import(at);
   return code = await run({ canvas: c, signal: stop.signal, print: say,
     error: say, ...options }).catch((e) => "rejected: " + e.message);
 }
@@ -100,7 +102,8 @@ process.on("exit", () => fs.rmSync(SITE, { recursive: true, force: true,
 
 // A program whose `!` the device must run: its file, the words to change in
 // it (a bench goes to the small size its comments give), its arguments, and
-// what it prints: a test's `#|` lines when nothing is said.
+// what it prints: a test's `#|` lines when nothing is said. The histogram
+// bench is not here: SwiftShader does not compile its shader in 230 s.
 type Bang = { file: string; small?: Record<string, string>; args?: string[];
   want?: string | RegExp };
 
@@ -118,8 +121,6 @@ const BANGS: Bang[] = [
     "run/array_fork", "run/array_atomic_fadd", "run/array_redirect_race",
     "run/stencil3d", "reg/spin_array_hold", "run/bang_rounds"]
     .map((name) => ({ file: "tests/" + name + ".bend" })),
-  bench("histogram", "3825188900", { "  24n": "  10n", "  11n": "  4n",
-    "  128n": "  2n" }),
   bench("hashmap", "4206244792", { "  11n": "  2n", "(16384)": "(256)" }),
   // trees that one `!` returns and the next takes, or the host opens
   bench("tree-bitonic", "971629740", { "!(23n": "!(8n" }),
@@ -128,9 +129,10 @@ const BANGS: Bang[] = [
   bench("mandelbrot", "887240761", { "!(18n": "!(2n", "  51n": "  7n" }),
   bench("queens", "774553824", { "!(17n": "!(10n", "  17\n": "  5\n",
     "11730": "625" }),
-  // thousands of `!`s in a heap that a round's leak would fill
-  { file: "tests/run/bang_rounds.bend", want: "3036196221",
-    args: ["1000", "+RTS", "--gpu", "64MB", "-RTS"] },
+  // trees of some 150 KB a round, which a leak would fill the heap with
+  { file: "tests/run/bang_rounds.bend", want: "4092495960",
+    small: { "(y % 9 : U32)": "(12 + y % 3 : U32)" },
+    args: ["300", "+RTS", "--gpu", "32MB", "-RTS"] },
   // a tree past the heap, and a leaf that loops past the lane's bound
   bench("merkle", /^bend: out of memory: .+\nexit 1$/, {}, "+RTS", "--gpu",
     "64MB", "-RTS"),
@@ -174,6 +176,16 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(ask) {
     "content-type": js ? "text/javascript" : "application/wasm",
     "cache-control": "no-store", ...isolated } });
 } });
+
+// f on each of xs, $JOBS at a time, told which of the hands it is in
+async function each<A>(xs: A[], f: (x: A, hand: number) => Promise<void>) {
+  const left = xs.values();
+  await Promise.all(Array.from({ length: JOBS }, async (_, hand) => {
+    for (const x of left) {
+      await f(x, hand);
+    }
+  }));
+}
 
 // builds a program of this repo as <name>.wasm.js; its complaint, or ""
 async function build(file: string, name: string): Promise<string> {
@@ -264,23 +276,21 @@ async function suite(name = ""): Promise<void> {
   const browser = chrome("--disable-gpu");
   const tabs = [await browser.tab("iso"), await browser.tab("bare")];
   const turns = tabs.map(() => Promise.resolve());
-  const left = [...tests];
-  await Promise.all(Array.from({ length: JOBS }, async () => {
-    for (let t = left.shift(); t !== undefined; t = left.shift()) {
-      const { name, want } = t;
-      const wrong = await build("tests/" + test.test_path(t), name);
-      if (/main's type .* cannot be printed/.test(wrong)) {
-        continue;
-      }
-      check(name + " builds", wrong, "");
-      if (wrong !== "" || LACKS.test(name)) {
-        continue;
-      }
-      tabs.forEach((tab, i) => (turns[i] = turns[i].then(async () => {
-        check(name + (i === 0 ? "" : ", one thread"), await ran(tab, name), want);
-      })));
+  await each(tests, async (t) => {
+    const { name, want } = t;
+    const wrong = await build("tests/" + test.test_path(t), name);
+    if (/main's type .* cannot be printed/.test(wrong)) {
+      return;
     }
-  }));
+    check(name + " builds", wrong, "");
+    if (wrong !== "" || LACKS.test(name)) {
+      return;
+    }
+    tabs.forEach((tab, i) => (turns[i] = turns[i].then(async () => {
+      check(name + (i === 0 ? "" : ", one thread"), await ran(tab, name),
+        want);
+    })));
+  });
   await Promise.all(turns);
   await browser.close();
 }
@@ -589,28 +599,26 @@ async function gpu(name = ""): Promise<void> {
   const tests = test.tests_read();
   const browser = chrome("--enable-unsafe-webgpu", "--use-angle=swiftshader",
     "--enable-unsafe-swiftshader", "--use-webgpu-adapter=swiftshader");
-  for (const { file, small = {}, args = [], want } of BANGS) {
-    if (!file.includes(name)) {
-      continue;
-    }
+  const bangs = BANGS.filter(({ file }) => file.includes(name));
+  await each(bangs, async ({ file, small = {}, args = [], want }, hand) => {
     const what = [file.replace(/^tests\/|\/main.bend$|\.bend$/g, ""),
       ...args].join(" ");
-    const text = Object.entries(small).reduce((text, [from, to]) =>
-      text.replaceAll(from, to), fs.readFileSync(path.join(lib.ROOT, file), "utf8"));
-    fs.writeFileSync(path.join(SITE, "bang.bend"), text);
-    check(what + " builds", await build(path.join(SITE, "bang.bend"), "bang"), "");
+    const own = "bang" + hand;
+    const src = path.join(SITE, own + ".bend");
+    fs.writeFileSync(src, Object.entries(small).reduce((text, [from, to]) =>
+      text.replaceAll(from, to),
+      fs.readFileSync(path.join(lib.ROOT, file), "utf8")));
+    check(what + " builds", await build(src, own), "");
     // a page each: an error may leave the device lost
     const tab = await browser.tab("iso");
-    const got = await ran(tab, "bang", `{ gpu: "any", args:
-      ${JSON.stringify(args)} }`, 60);
-    if (want instanceof RegExp) {
-      check(what, want.test(got) || got, true);
-    } else {
-      check(what, got, want ?? tests.find((t) => file === "tests/"
-        + test.test_path(t))?.want);
-    }
+    const got = await ran(tab, own, `{ gpu: "any", args:
+      ${JSON.stringify(args)} }`, 180);
+    check(what, want instanceof RegExp ? want.test(got) || got : got,
+      want instanceof RegExp ? true : want ?? tests.find((t) => file
+        === "tests/" + test.test_path(t))?.want);
     check(what + ", on the device", await tab.run("dispatched"), true);
-  }
+    await tab.send("Page.close");
+  });
   await browser.close();
 }
 

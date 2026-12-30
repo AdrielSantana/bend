@@ -3,7 +3,7 @@
 # to round while sixteen leaves add to it. Every round starts from the last
 # one's word, so a wrong turn anywhere changes the line. Its argument is the
 # rounds, 60 when none is said: gates/page.ts asks for thousands, where a
-# lost wake-up stops it and a leak fills the heap.
+# lost wake-up stops it.
 import Base
 
 type Tree is Data:
