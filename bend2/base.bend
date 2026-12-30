@@ -540,6 +540,15 @@ def Window.frame(window: Window, image: Image) ->
   import "./effs/window.c"
   import "./effs/window_frame.js"
 
+# Shows an image over every frame from now on, until the next overlay: its
+# own width x height, stretched as the frames are but never smoothed, so
+# text stays sharp over a frame of fewer pixels. A color's top byte is its
+# opacity, 255 solid and 0 see-through. The Mac alone shows it.
+def Window.overlay(window: Window, width: U32, height: U32, image: Image) ->
+  IO(Window & Image):
+  import "./effs/window.c"
+  import "./effs/window_overlay.js"
+
 def Window.set_title(window: Window, title: String) -> IO(Window):
   import "./effs/window.c"
   import "./effs/window_set_title.js"

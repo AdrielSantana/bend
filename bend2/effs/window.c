@@ -842,6 +842,14 @@ static inline void window_focus(WinQueue* q, bool on) {
 }
 
 #ifdef CID(Window.fullscreen)
+// How the image fills the view, and an overlay over it the same way.
+- (void)gravity:(NSString*)how {
+  self.layer.contentsGravity = how;
+  for (CALayer* over in self.layer.sublayers) {
+    over.contentsGravity = how;
+  }
+}
+
 // Queue the latest target during Cocoa's asynchronous transition. A
 // user-initiated exit has no queued target, so it does not enter again.
 - (void)setFullscreen:(BOOL)on {
@@ -855,7 +863,7 @@ static inline void window_focus(WinQueue* q, bool on) {
   NSWindow* win = self.window;
   if (on != ((win.styleMask & NSWindowStyleMaskFullScreen) != 0)) {
     if (on) {
-      self.layer.contentsGravity = kCAGravityResizeAspect;
+      [self gravity:kCAGravityResizeAspect];
       full_style = win.styleMask;
       full_behavior = win.collectionBehavior;
       win.styleMask |= NSWindowStyleMaskResizable;
@@ -874,7 +882,7 @@ static inline void window_focus(WinQueue* q, bool on) {
   if (!(self.window.styleMask & NSWindowStyleMaskFullScreen)) {
     self.window.styleMask = full_style;
     self.window.collectionBehavior = full_behavior;
-    self.layer.contentsGravity = kCAGravityResize;
+    [self gravity:kCAGravityResize];
   }
 }
 
@@ -895,7 +903,7 @@ static inline void window_focus(WinQueue* q, bool on) {
 - (void)windowWillEnterFullScreen:(NSNotification*)note {
   full_busy = YES;
   full_started = YES;
-  self.layer.contentsGravity = kCAGravityResizeAspect;
+  [self gravity:kCAGravityResizeAspect];
 }
 
 - (void)windowWillExitFullScreen:(NSNotification*)note {
@@ -1266,6 +1274,7 @@ typedef struct {
   u32 w;
   u32 h;
   u32 k;
+  u32 over;
 } WinArgs;
 
 static id<MTLCommandQueue>         window_que;
@@ -1279,7 +1288,7 @@ static const char* window_msl =
   WIN_DEF(TAG_CTR)
   WIN_DEF(RFC_BIT)
   WIN_DEF(LOC_MASK)
-  "struct Args { ulong root; uint w; uint h; uint k; };\n"
+  "struct Args { ulong root; uint w; uint h; uint k; uint over; };\n"
   "ulong node(device const ulong* mem, ulong t) {\n"
   "  return t & RFC_BIT ? mem[t & LOC_MASK] >> 24 : t & LOC_MASK;\n"
   "}\n"
@@ -1297,7 +1306,8 @@ static const char* window_msl =
   "    t = mem[node(mem, t) + j];\n"
   "  }\n"
   "  float4 c = unpack_unorm4x8_to_float(uint(t & LOC_MASK));\n"
-  "  out.write(float4(c.zyx, 1.0), p);\n"
+  "  float o = a.over ? c.w : 1.0;\n"
+  "  out.write(float4(c.zyx * o, o), p);\n"
   "}\n";
 
 static void window_pipe(id<MTLDevice> dev) {
@@ -1363,11 +1373,12 @@ static id<MTLBuffer> window_corpus(Env e, id<MTLDevice> dev) {
   return window_buf;
 }
 
-static void window_show(Env e, CAMetalLayer* layer, Term image, CGSize size) {
+static void window_show(Env e, CAMetalLayer* layer, Term image, CGSize size,
+  bool over) {
   id<MTLDevice> dev = layer.device;
   window_pipe(dev);
   id<MTLBuffer> buf = window_corpus(e, dev);
-  WinArgs args = { image, size.width, size.height, 0 };
+  WinArgs args = { image, size.width, size.height, 0, over };
   if (!CGSizeEqualToSize(layer.drawableSize, size)) {
     layer.drawableSize = size;
   }
@@ -1411,7 +1422,7 @@ static Term window_frame(Env e, intptr_t at, Term image) {
 #ifdef CID(Window.fullscreen)
   [view fullTick];
 #endif
-  window_show(e, (CAMetalLayer*)view.layer, image, view->draw_size);
+  window_show(e, (CAMetalLayer*)view.layer, image, view->draw_size, false);
   return window_list(e, &view->q);
 }
 
@@ -1964,6 +1975,54 @@ Term window_frame_run(Env e, Term* f, IoWork* w) {
 static void __attribute__((constructor)) window_frame_use(void) {
   io_eff(CID(Window.frame), window_frame_run);
 }
+
+#ifdef CID(Window.overlay)
+
+#ifdef __OBJC__
+
+// A layer over the frame's, there from the first overlay on. It follows the
+// view's size with no animation, and shows its image at once: the frames
+// alone keep the display's pace.
+static void window_overlay(Env e, intptr_t at, u32 w, u32 h, Term image) {
+  BendView*     view = (BendView*)((__bridge NSWindow*)(void*)at).contentView;
+  CAMetalLayer* base = (CAMetalLayer*)view.layer;
+  CAMetalLayer* over = (CAMetalLayer*)base.sublayers.lastObject;
+  if (over == nil) {
+    over = [CAMetalLayer layer];
+    over.device = base.device;
+    over.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    over.framebufferOnly = NO;
+    over.opaque = NO;
+    over.displaySyncEnabled = NO;
+    over.magnificationFilter = kCAFilterNearest;
+    over.contentsGravity = base.contentsGravity;
+    over.actions = @{ @"bounds": NSNull.null, @"position": NSNull.null,
+      @"contents": NSNull.null, @"contentsGravity": NSNull.null };
+    over.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    over.frame = base.bounds;
+    [base addSublayer:over];
+  }
+  io_sync();
+  window_show(e, over, image, CGSizeMake(w, h), true);
+}
+
+#else
+
+static void window_overlay(Env e, intptr_t at, u32 w, u32 h, Term image) {
+}
+
+#endif
+
+Term window_overlay_run(Env e, Term* f, IoWork* w) {
+  window_overlay(e, (intptr_t)io_hand_v(f[0]), (u32)f[1], (u32)f[2], f[3]);
+  return io_tup(e, f[0], f[3]);
+}
+
+static void __attribute__((constructor)) window_overlay_use(void) {
+  io_eff(CID(Window.overlay), window_overlay_run);
+}
+
+#endif
 
 #endif
 
