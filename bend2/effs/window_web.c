@@ -69,7 +69,7 @@ Term window_open_run(Env e, Term* f, IoWork* w) {
   free(title);
   if (q != 0) {
     return io_fail(e, q, q == ENOTSUP
-      ? "Window.open: run() was given no canvas, or it has a window" : NULL);
+      ? "Window.open: run() was given no canvas to draw on, or it has a window" : NULL);
   }
   window_one.w   = wide;
   window_one.h   = high;

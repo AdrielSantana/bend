@@ -9,6 +9,7 @@
 #include <emscripten.h>
 #include <emscripten/threading.h>
 #include <malloc.h>
+#include <spawn.h>
 #include <sys/random.h>
 
 // IoWork's hand and made hold a Term or a file's offset: more than a pointer.
@@ -49,8 +50,9 @@ ssize_t getrandom(void* p, size_t n, unsigned flags) {
 // A page's files are memory: no helper thread waits on them.
 #define io_work(w, call, pack) (call(w), pack((Env){ CORPUS, ALC[0] }, w))
 
-// No process either: posix_spawnp answers ENOSYS.
+// No process either: the header declares these, and the library has neither.
 #define posix_spawn_file_actions_addclosefrom_np(actions, fd) 0
+#define posix_spawnp(...) ENOSYS
 
 // An error's number is Linux's, whatever the library counts it as.
 static Term web_err(Env e, u32 code, const char* text) {

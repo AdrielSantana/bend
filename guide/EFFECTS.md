@@ -134,7 +134,8 @@ the program traps, or its `signal` aborts it. It takes:
 
 - `canvas`: where the program's one window opens. The page styles its box and
   may change it at any time; a canvas with no size of its own gets the
-  window's. With no canvas, or while a window is open, `Window.open` fails.
+  window's. With no canvas, one that has another context than `2d`, or while
+  a window is open, `Window.open` fails.
 - `args`, `print(line)` and `error(line)`: the command line and the output.
 - `files` and `save(name, bytes)`: files live in memory. `files` holds, by
   name, those there at the start; `save` is told of each one the program
@@ -146,8 +147,8 @@ the program traps, or its `signal` aborts it. It takes:
 
 A page can call `run` again, or for two programs at once. It needs Chrome 137,
 Firefox 153 or Safari 27, whose WebAssembly can await a promise; a program
-waits so for each frame, and stands still while the page is hidden or the
-display is off. The heap is 2 GiB. There are no sockets, processes or
+waits so for each frame, a second for one that a hidden page, or a display
+that is off, does not show. The heap is 2 GiB. There are no sockets, processes or
 audio, and a `!` runs on the cores. A browser gives the mouse (`Window.grab`)
 and the full screen only just after a click or a key, so the canvas asks again
 at each click, and that click is not the program's.

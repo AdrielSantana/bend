@@ -122,8 +122,10 @@ function window_on(canvas, title, w, h, send, shown) {
     ids.delete(ev.pointerId);
   }
 
+  // the mouse, or the screen, may be given when it is no longer wanted
   function lock() {
-    canvas.requestPointerLock()?.catch(() => {});
+    canvas.requestPointerLock()?.then(() => want
+      || document.exitPointerLock(), () => {});
   }
 
   // the click that takes the mouse for a program that grabs it is the page's
@@ -224,7 +226,8 @@ function window_on(canvas, title, w, h, send, shown) {
     },
     fullscreen(yes) {
       if (yes) {
-        canvas.requestFullscreen().catch(() => {});
+        canvas.requestFullscreen().then(() => off.signal.aborted
+          && asks.fullscreen(false), () => {});
       } else if (document.fullscreenElement === canvas) {
         document.exitFullscreen().catch(() => {});
       }
@@ -270,15 +273,17 @@ export function run({ canvas, args = [], threads, files = {}, save, signal,
     };
     worker.onmessage = ({ data: [ask, ...xs] }) => (page[ask] ?? win[ask])(...xs);
     worker.onerror = (ev) => end(fail, new Error(ev.message));
-    signal?.addEventListener("abort", () => end(fail, signal.reason));
-    worker.postMessage({ args, files, canvas: canvas != null, threads:
-      Math.min(threads ?? navigator.hardwareConcurrency, 40) });
+    const stop = () => end(fail, signal.reason);
+    signal?.aborted ? stop() : signal?.addEventListener("abort", stop);
+    worker.postMessage({ args, files, canvas: canvas?.getContext("2d") != null, threads:
+      Math.max(1, Math.min(threads ?? navigator.hardwareConcurrency, 40)) });
   });
 }
 
 // The program's worker. A frame's image is a bitmap the page draws, and the
 // program waits for the screen: for this frame if it was quick, or only for
-// the last one if it was slow, which then goes on at its own pace.
+// the last one if it was slow, which then goes on at its own pace. A page
+// that shows none, as a hidden one, holds it for a second a frame.
 function worker() {
   const post = (ask, ...xs) => postMessage([ask, ...xs], xs.filter((x) =>
     x instanceof ImageBitmap));
@@ -321,7 +326,8 @@ function worker() {
       const last = shown;
       shown = new Promise((r) => due.push(r));
       await page.show("frame", at, w, h);
-      await (slow ? last : shown);
+      await Promise.race([slow ? last : shown,
+        new Promise((r) => setTimeout(r, 1000))]);
       // a turn of the event loop: what the page sent until now is in evs
       await new Promise((r) => {
         turn.port1.onmessage = r;
