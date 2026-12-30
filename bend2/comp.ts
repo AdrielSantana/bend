@@ -3316,7 +3316,7 @@ using namespace metal;
   WL_PUSHN(N);
 #define WL_ROOM(N) \
   if (${FL.web ? "sp + (N) > stk_end"
-    : "DEVICE && sp + (N) * CUBE >= e.mem + STAT_OFF + CUBE"}) { \
+    : "DEVICE && sp + (N) * CUBE >= e.mem + HEAP_OFF + CUBE"}) { \
     err_post(e.mem, ERR_DEEP); \
     return 0; \
   }
@@ -3413,11 +3413,11 @@ enum { ERR_RING = 1, ERR_TAGS, ERR_HEAP, ERR_FIDS, ERR_NATS, ERR_RFCS,
 #define H_BANK       (H_ROOT_WORD + WL_RESW)
 
 #define PAGE_UP(n) (((n) + PAGE_LEN - 1) & ~(PAGE_LEN - 1))
-#define ALC_OFF  PAGE_UP(H_BANK + 3 * NCLS_ALL)
+#define STAT_OFF PAGE_UP(H_BANK + 3 * NCLS_ALL)
+#define ALC_OFF  (STAT_OFF + PAGE_UP(STAT_LEN))
 #define RING_OFF (ALC_OFF + CUBE * 2 * NCLS_ALL)
 #define STAK_OFF (RING_OFF + CUBE * RING_WORDS)
-#define STAT_OFF (STAK_OFF + CUBE * STAK_LEN)
-#define HEAP_OFF (STAT_OFF + PAGE_UP(STAT_LEN))
+#define HEAP_OFF (STAK_OFF + CUBE * STAK_LEN)
 
 // Globals
 // =======
