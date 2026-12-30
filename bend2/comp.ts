@@ -274,8 +274,8 @@ const OWNED = ["IO", ...RUNTIME_ADTS, "Nat", ...Object.keys(OPTIMIZED)];
 // ------
 
 // On Metal, sin, cos and tan are fast:: (same pixels), the rest precise::;
-// atan2_c99 is libm's +-0 or +-pi at the origin, not NaN; U32_QUO halves
-// the dividend, as Metal folds one near 2^32 through an f32.
+// atan2_c99 is libm's +-0 or +-pi at the origin, not NaN; U32_QUO by a
+// variable halves the dividend: Metal folds one near 2^32 through an f32.
 
 const SHIMS = "sqrt exp log log2 log10 sin cos tan pow fmod".split(" ")
   .map((n) => "#define " + n.padEnd(5) + ("sin cos tan".includes(n)
@@ -3644,7 +3644,8 @@ INLINE f32 atan2_c99(f32 y, f32 x) {
 }
 ${SHIMS}
 #define U32_QUO(a, b) \
-  ((a) / 2 / (b) * 2 + ((a) - (a) / 2 / (b) * 2 * (b) >= (b)))
+  (__builtin_constant_p(b) ? (a) / (b) \
+  : (a) / 2 / (b) * 2 + ((a) - (a) / 2 / (b) * 2 * (b) >= (b)))
 #else
 #define U32_QUO(a, b) ((a) / (b))
 #endif
