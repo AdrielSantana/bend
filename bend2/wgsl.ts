@@ -58,7 +58,11 @@ type Place =
 // A local: its WGSL name and C type, n when only its low word is kept, what
 // it points at when that never moves, a spin's results by slot.
 type Local = { name: string; t: Ty; id: string; n?: boolean; p?: Ptr;
-  out?: Fun };
+  out?: Res[] };
+
+// A result of a function: its high word is always 0 (low), it is always the
+// parameter `from`, which its caller knows and nobody returns.
+type Res = { low: boolean; from?: number | null; is?: Val };
 
 // A statement: a line, a block its opening line heads (an if's with its
 // else), or a line that waits for whether a result's high word is ever set.
@@ -69,7 +73,7 @@ type Blk = { open: string; kids: Stm[]; alt?: Stm[] };
 
 // A function as emitted: what it returns, and of each result of a spin's
 // (o in the C), or of the value returned, whether its high word is 0.
-type Fun = { name: string; spin: boolean; env: boolean; low: boolean[];
+type Fun = { name: string; spin: boolean; env: boolean; res: Res[];
   text: string };
 
 type Unit = {
@@ -97,9 +101,11 @@ type Fn = {
   outs: Set<string>;
   fixed: Set<string>;
   wide: Set<string>;
-  low: boolean[];
+  res: Res[];
   spin?: string;
   env: boolean;
+  given: Map<string, number>;
+  some: Set<string>;
 };
 
 // Constants
@@ -503,7 +509,8 @@ function if_else(f: Fn, c: string, yes: () => void, no: () => void): void {
 
 function render(f: Fn, xs: Stm[], ind: string): string[] {
   return xs.flatMap((s) => "line" in s ? [ind + s.line]
-    : "slot" in s ? [ind + (f.low[s.slot] ? s.low! : s.wide)]
+    : "slot" in s ? back(f.res).includes(f.res[s.slot]) ? [ind
+      + (f.res[s.slot].low ? s.low! : s.wide)] : []
     : [ind + s.open, ...render(f, s.kids, ind + "  "), ...s.alt ? [ind
       + "} else {", ...render(f, s.alt, ind + "  ")] : [], ind + "}"]);
 }
@@ -682,8 +689,7 @@ function place(f: Fn, n: N): Place {
       const i = ex(f, xs[1]);
       const j = Number(lit_val(i));
       return l !== undefined && l.id === f.spin ? { lk: "out", j, t }
-        : l?.out !== undefined ? { lk: "ref", r: slot(l.name, l.out.low, j),
-          t, n: l.out.low[j] } : elem(ex(f, xs[0]).p ?? die("a subscript of a non-pointer"), i, t, vol);
+        : l?.out !== undefined ? slot(l, j, t) : elem(ex(f, xs[0]).p ?? die("a subscript of a non-pointer"), i, t, vol);
     }
     case "UnaryOperator":
       return elem((n.opcode === "*" ? ex(f, xs[0]).p : undefined)
@@ -711,9 +717,21 @@ function decl_of(n: N): string | undefined {
       ? decl_of(n.inner![0]) : undefined;
 }
 
-// A spin's result j: its results are a record, or the one it has.
-function slot(name: string, all: boolean[], j: number): string {
-  return all.length === 1 ? name : `${name}.r${j}`;
+// What a spin returns: its results but the parameters among them, a record
+// when they are more than one.
+function back(res: Res[]): Res[] {
+  return res.filter((r) => typeof r.from !== "number");
+}
+
+function field(name: string, res: Res[], j: number): string {
+  return back(res).length === 1 ? name : `${name}.r${j}`;
+}
+
+// Result j of the spin whose results came in l.
+function slot(l: Local, j: number, t: Ty): Place {
+  const { low: n, is } = l.out![j];
+  return { lk: "ref", t, n, r: is === undefined ? field(l.name, l.out!, j)
+    : n ? is.x! : is.s };
 }
 
 function ptr_to(v: Val): Ty {
@@ -790,14 +808,16 @@ function store(f: Fn, pl: Place, v: Val): void {
   }
   const x = conv_as(v, t);
   if (pl.lk === "out") {
-    return result(f, pl.j, `${slot("o", f.low, pl.j)} = `, x);
+    return result(f, pl.j, "o", x);
   }
   if (pl.lk === "ref") {
     if (pl.n && !x.n && pl.id !== undefined) {
       f.wide.add(pl.id);
       throw new Wide();
     }
-    return emit(f, `${pl.r} = ${pl.n ? low(x) : val(x)};`);
+    f.some.delete(pl.id!);
+    const y = pl.n ? low(x) : val(x);
+    return y === pl.r ? undefined : emit(f, `${pl.r} = ${y};`);
   }
   if (wide(t)) {
     return emit(f, `st_${pl.lk === "heap" ? "P" : "S"}(${pl.ix}, ${x.s});`);
@@ -808,11 +828,16 @@ function store(f: Fn, pl: Place, v: Val): void {
     : `put(${pl.ix}, ${val(x)});`);
 }
 
-// A line that gives result j: its text waits for whether every one that
-// does has a high word of 0.
+// A line that gives result j: its text waits for what every one that does
+// has in common.
 function result(f: Fn, j: number, to: string, x: Val): void {
-  f.low[j] &&= x.n === true;
-  f.out.push({ slot: j, wide: `${to}${val(x)};`, low: `${to}${x.x};` });
+  const r = f.res[j];
+  const from = f.given.get(x.n ? x.x! : x.s) ?? null;
+  r.low &&= x.n === true;
+  r.from = r.from === undefined || r.from === from ? from : null;
+  const at = () => to === "o" ? field("o", f.res, j) + " = " : to;
+  f.out.push({ slot: j, get wide() { return `${at()}${val(x)};`; },
+    get low() { return `${at()}${x.x};`; } });
 }
 
 // A value made the type t: arithmetic converted, a pointer as it is.
@@ -974,6 +999,9 @@ function ex_bin(f: Fn, n: N, t: Ty): Val {
   if (a.p !== undefined || b.p !== undefined) {
     return ex_ptr(op, a, b, t);
   }
+  if (op === "-" && a.n && lit_val(b) === 1n && f.some.has(decl_of(l)!)) {
+    return { ...low_val(`(${a.x} - 1u)`), t };
+  }
   const [x, y] = [a, b].map((v) => v.t.k === "int" ? lit_val(v) : null);
   const k = x === null || y === null ? null : fold_bin(t, op, wrap(a.t, x),
     wrap(b.t, y));
@@ -987,7 +1015,8 @@ function cmp(op: string, a: Val, b: Val): string {
     return wide(t) ? `(${a.x} ${op} ${b.x})` : `(${val(a)} ${op} ${val(b)})`;
   }
   const lt = t.k === "int" && t.s ? "i64_lt" : "u64_lt";
-  switch (op) {
+  switch (a.s === b.s ? "" : op) {
+    case "": return String(op.endsWith("="));
     case "==": return `all(${a.s} == ${b.s})`;
     case "!=": return `any(${a.s} != ${b.s})`;
     case "<": return `${lt}(${a.s}, ${b.s})`;
@@ -1153,9 +1182,24 @@ function ex_step(f: Fn, n: N): Val {
   return n.isPostfix ? old : nw;
 }
 
-// c ? a : b: a select when both sides are light, else an if.
+// An expression without the casts, the parentheses and the choices already
+// made around it.
+function bare(u: Unit, n: N): N {
+  const c = n.kind === "ConditionalOperator" ? fold(u, n.inner![0]) : null;
+  return c !== null ? bare(u, n.inner![c !== 0n ? 1 : 2])
+    : n.kind === "ParenExpr" || n.kind.endsWith("CastExpr")
+      ? bare(u, n.inner![0]) : n;
+}
+
+// c ? a : b, where the runtime asks an array's place, held, or read from a
+// term that turns out to be no node: the term's low word. Else a select when both sides are light, else an if.
 function ex_sel(f: Fn, n: N, t: Ty): Val {
   const [c, a, b] = n.inner!;
+  const [is, no] = [bare(f.u, c), bare(f.u, b)];
+  if (is.opcode === "==" && no.kind === "CallExpr" && ["term_peek", "term_loc"]
+    .includes(callee(no)) && ex(f, is.inner![0]).n) {
+    return conv_as(ex(f, b), t);
+  }
   const C = cond(ex(f, c));
   if (C === "true" || C === "false") {
     return conv_as(ex(f, C === "true" ? a : b), t);
@@ -1310,7 +1354,7 @@ function ex_call(f: Fn, n: N, t: Ty): Val {
   }
   const g = fun_of(f.u, name, vs);
   f.env ||= g.env;
-  return given(call_text(g, vs), wide(t) && !g.spin && g.low[0]);
+  return given(call_text(g, vs), wide(t) && !g.spin && g.res[0].low);
 }
 
 function call_text(g: Fun, vs: Val[]): string {
@@ -1460,7 +1504,9 @@ function choose(f: Fn, c: string, yes: () => void, no?: () => void): void {
 // its next poll (spent), so here a spin returns its results alone.
 function st_ret(f: Fn, x?: N): void {
   if (f.spin !== undefined) {
-    return emit(f, f.low.length > 0 ? "return o;" : "return;");
+    f.out.push({ get line() { return back(f.res).length > 0 ? "return o;"
+      : "return;"; } });
+    return;
   }
   if (x === undefined || f.ret.k === "void") {
     x && st_expr(f, x);
@@ -1476,16 +1522,35 @@ function st_if(f: Fn, n: N): void {
   const [c, yes, no] = n.inner!;
   const call = c.opcode === "==" ? c.inner![0] : c;
   if (call.kind !== "CallExpr" || !callee(call).startsWith("spin_")) {
-    return choose(f, cond(ex(f, c)), () => body(f, yes), n.hasElse
-      ? () => body(f, no) : undefined);
+    const x = c.opcode === "==" && fold(f.u, c.inner![1]) === 0n
+      ? decl_of(c.inner![0]) : undefined;
+    return choose(f, cond(ex(f, c)), () => body(f, yes), !n.hasElse
+      ? undefined : () => {
+        x !== undefined && f.some.add(x);
+        body(f, no);
+      });
   }
   const l = f.locals.get(decl_of(call.inner![2])!)!;
   const vs = ex_list(f, call.inner!.slice(1).map((x, i) => i === 1
     ? { kind: "IntegerLiteral", value: "0", type: { qualType: "int" } } : x));
-  l.out = fun_of(f.u, callee(call), vs);
-  f.env ||= l.out.env;
-  emit(f, `${l.out.low.length === 0 ? "" : `${f.sets.has(l.id) ? "var"
-    : "let"} ${l.name} = `}${call_text(l.out, vs)};`);
+  const g = fun_of(f.u, callee(call), vs);
+  f.env ||= g.env;
+  l.out = g.res.map((r, j) => {
+    if (typeof r.from !== "number") {
+      f.sets.has(`${l.id}:${j}`) || f.fixed.add(field(l.name, g.res, j));
+      return r;
+    }
+    const is = conv(hold(f, vs[r.from]), U64);
+    const name = `${l.name}_${j}`;
+    if (!f.sets.has(`${l.id}:${j}`)) {
+      return { ...r, low: is.n === true, is };
+    }
+    emit(f, `var ${name} = ${is.n ? is.x : is.s};`);
+    return { ...r, low: is.n === true, is: is.n ? low_val(name)
+      : { ...is, s: name } };
+  });
+  emit(f, `${back(g.res).length === 0 ? "" : `${f.sets.has(l.id) ? "var"
+    : "let"} ${l.name} = `}${call_text(g, vs)};`);
 }
 
 // Does a loop's body go on to its next turn from inside, or leave it
@@ -1667,7 +1732,8 @@ function sets_of(n: N, sets: Set<string>, outs: Set<string>): void {
     && n.opcode === "=" || n.kind === "UnaryOperator" && ["&", "++", "--"]
     .includes(n.opcode)) {
     const id = root(n.inner![0]);
-    id !== undefined && sets.add(id);
+    id !== undefined && sets.add(id).add(`${id}:${n.inner![0].inner?.[1]
+      ?.value}`);
   }
   if (n.kind === "CallExpr" && callee(n).startsWith("spin_")) {
     outs.add(decl_of(n.inner![2])!);
@@ -1692,29 +1758,36 @@ function fn_emit(u: Unit, name: string, d: N, vs: Val[], spin: boolean,
   const o: string | undefined = spin ? ps[1].id : undefined;
   const f: Fn = { u, out: [], locals: new Map(), names: new Map(), tmp: 0, ret,
     name, sets: new Set(), outs: new Set(), fixed: new Set(), wide: both,
-    low: Array(spin ? slots_of(b, o!) : 1).fill(true), spin: o, env: false };
+    res: Array.from(Array(spin ? slots_of(b, o!) : 1), () => ({ low: true })),
+    spin: o, env: false, given: new Map(), some: new Set() };
   sets_of(b, f.sets, f.outs);
-  const params = ps.flatMap((p, i) => fn_param(f, p, vs[i]));
+  const params = ps.flatMap((p, i) => fn_param(f, p, vs[i], i));
   body(f, b);
-  const type = !spin ? ret.k === "void" ? "" : ty_wgsl(ret, f.low[0]
-    && wide(ret)) : f.low.length < 2 ? f.low.map((l) => ty_wgsl(U64, l))
-    .join("") : "O" + name.slice(1);
+  if (!spin) {
+    f.res[0].from = null;
+  }
+  const rs = back(f.res);
+  const type = !spin ? ret.k === "void" ? "" : ty_wgsl(ret, f.res[0].low
+    && wide(ret)) : rs.length < 2 ? rs.map((r) => ty_wgsl(U64, r.low)).join("")
+    : "O" + name.slice(1);
   if (type !== "" && !leaves(f.out)) {
     emit(f, `return ${spin ? "o" : type + "()"};`);
   }
   if (f.env) {
     params.unshift("e: vec2<u32>");
   }
-  return { name, spin, env: f.env, low: f.low, text: `${spin && f.low.length > 1
-    ? `struct ${type} { ${f.low.map((l, j) => `r${j}: ${ty_wgsl(U64, l)}`)
-      .join(", ")} }\n` : ""}fn ${name}(${params.join(", ")})${type === ""
-    ? "" : " -> " + type} {\n${spin && type !== "" ? `  var o: ${type};\n`
-    : ""}${render(f, f.out, "  ").join("\n")}\n}\n` };
+  const fields = f.res.flatMap((r, j) => rs.includes(r) ? [`r${j}: ${
+    ty_wgsl(U64, r.low)}`] : []);
+  return { name, spin, env: f.env, res: f.res, text: `${spin && rs.length > 1
+    ? `struct ${type} { ${fields.join(", ")} }\n` : ""}fn ${name}(${
+    params.join(", ")})${type === "" ? "" : " -> " + type} {\n${spin
+    && type !== "" ? `  var o: ${type};\n` : ""}${render(f, f.out, "  ")
+    .join("\n")}\n}\n` };
 }
 
 // A parameter in WGSL, by the shape of what it is given; one that is set is
 // copied into a variable.
-function fn_param(f: Fn, p: N, v: Val): string[] {
+function fn_param(f: Fn, p: N, v: Val, i: number): string[] {
   if (p.id === f.spin) {
     f.locals.set(p.id, { name: "o", t: VOID, id: p.id });
     return [];
@@ -1742,6 +1815,7 @@ function fn_param(f: Fn, p: N, v: Val): string[] {
   }
   if (!f.sets.has(p.id)) {
     f.fixed.add(name);
+    v.p === undefined && f.given.set(name, i);
     return [`${name}: ${ty_wgsl(t, l.n)}`];
   }
   const given = `${name}_a: ${ty_wgsl(t, l.n)}`;
