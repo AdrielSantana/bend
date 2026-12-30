@@ -22,6 +22,7 @@ import type { BunPlugin } from "bun";
 
 import * as Bend from "./bend.ts";
 import * as Comp from "./comp.ts";
+import * as Wgsl from "./wgsl.ts";
 import * as Safe from "./safe.ts";
 
 // Main
@@ -556,8 +557,11 @@ function cli_library(book: Bend.Book, out: string): void {
     }
   }
   try {
-    fs.writeFileSync(at("bend.c"), Comp.compile_book(book,
-      fs.readFileSync(path.join(effs, "web.c"), "utf8")));
+    const c = Comp.compile_book(book,
+      fs.readFileSync(path.join(effs, "web.c"), "utf8"));
+    fs.writeFileSync(at("bend.c"), c);
+    fs.writeFileSync(at("gpu.js"), `const GPU = ${JSON.stringify(
+      /^#define BANGS 0$/m.test(c) ? null : Wgsl.lane(c, dir, emcc))};\n`);
     const got = child.spawnSync(emcc, ["-std=gnu11", "-O3", "-pthread",
       "-mtail-call", "-fno-optimize-sibling-calls", "-msimd128",
       "-fno-slp-vectorize", "-Wno-ignored-attributes", "-sJSPI",
@@ -567,7 +571,8 @@ function cli_library(book: Bend.Book, out: string): void {
       "-sEXPORTED_RUNTIME_METHODS=FS,HEAPU8,HEAPU32",
       "-sINCOMING_MODULE_JS_API=arguments,locateFile,mainScriptUrlOrBlob,"
         + "onExit,preRun,print,printErr,thisProgram",
-      "--extern-post-js", path.join(effs, "web.js"), at("bend.c"),
+      "--extern-post-js", at("gpu.js"), "--extern-post-js",
+      path.join(effs, "web.js"), at("bend.c"),
       "-o", at("bend.js")], { stdio: "inherit" });
     if (got.status !== 0) {
       throw "Error: " + (got.error ? "no " + emcc + " on PATH or at $EMCC"
