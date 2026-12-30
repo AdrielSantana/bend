@@ -769,9 +769,7 @@ static inline void window_focus(WinQueue* q, bool on) {
 // held leaves on the bars.
 - (void)move:(NSEvent*)ev {
   if (grab) {
-    NSSize s = [self imageRect].size;
-    window_push(&q, CID(Look), f32_rewrap(ev.deltaX * draw_size.width / s.width),
-      f32_rewrap(ev.deltaY * draw_size.height / s.height), 0, 0);
+    window_push(&q, CID(Look), f32_rewrap(ev.deltaX), f32_rewrap(ev.deltaY), 0, 0);
     return;
   }
   if (ev.subtype == NSEventSubtypeTabletProximity) {
@@ -1018,7 +1016,6 @@ static u32 window_make(const char* title, u32 w, u32 h, intptr_t* out,
     layer.contentsGravity = kCAGravityResize;
     layer.backgroundColor = NSColor.blackColor.CGColor;
 #ifdef CID(Window.fullscreen)
-    layer.magnificationFilter = kCAFilterNearest;
     layer.minificationFilter = kCAFilterNearest;
 #endif
     layer.displaySyncEnabled = YES;
