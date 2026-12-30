@@ -2767,12 +2767,15 @@ function c_header(segs: Seg[], clos: string[]): string {
   `#define WL_ALL e.mem, e.alc, sp, seq, rn, ${ws.join(", ")}`,
   `#define WL_TABLE ${entries.map((s) => `WL_X(${s.fid})`).join(" ")
     } WL_X(FID_EXIT)`, `#define MAIN_FID ${seg_fid("main")}`,
-  `#define BLK_SHR ${Number(fact("type", "Array"))}`);
+  `#define BLK_SHR ${Number(fact("type", "Array"))}`,
+  `#define BANG_LENT(f, j) (0${FL.web && [...FL.bangs].flatMap((k) =>
+    fun_of(k).lays.flatMap((l, i) => l.ks.map(() => brw_of(k)[i])).map((b, j) =>
+      b ? ` || (f) == ${seg_fid(k)} && (j) == ${j}` : "")).join("")})`);
   return [defs.join("\n"), ...[...FL.tabs].map(([r, i]) =>
     `CONSTV u64 TAB_${i}[] = { ${r} };`)].join("\n\n");
 }
 
-// web is what a page changes of the runtime (effs/web.c), or none
+// web is what a page changes of the runtime (effs/web.c, gpu_web.c), or none
 export function compile_book(book: Bend.Book, web = ""): string {
   FL = file_new(main_pure(book), false, web);
   file_book(["main", ...RUNTIME_ADTS]);
@@ -3422,7 +3425,10 @@ static CUfunction gpu_pso;
 static CUdeviceptr gpu_front;
 #endif
 static bool io_gpu;
-static DEV Term*  io_stk;${FL.web && "\nstatic __thread Term* stk_end;"}
+static DEV Term*  io_stk;${FL.web && `
+static __thread Term* stk_end;
+static bool gpu_ready(void);
+static void gpu_pass(u64* H);`}
 
 static const char* CLI_HELP =
   "usage: %s [+RTS options -RTS] [arguments]\n"
@@ -5156,11 +5162,12 @@ static void gpu_pass(u64* H) {
 
 #else
 
-#define gpu_probe() "this binary has no CUDA or Metal GPU support"
+#define gpu_probe() ${FL.web ? "NULL"
+  : `"this binary has no CUDA or Metal GPU support"
+#define gpu_pass(H)`}
 #define gpu_make(p) true
 #define gpu_span()  0
 #define gpu_load(b)
-#define gpu_pass(H)
 
 #endif
 
@@ -5315,7 +5322,7 @@ OUTLINE Term corpus_eval(u64* H, Term t) {
       cube_run(H, false);
       break;
     }
-    if (io_gpu && FID_T[term_aux(t)].bangs) {
+    if (io_gpu && FID_T[term_aux(t)].bangs${FL.web && " && gpu_ready()"}) {
       Term cont = H[tl];
       u32  idx  = (u32)(H[tl + 1] >> 32) & 0xFFFF;
       H[tl]     = TERM_HOLE;

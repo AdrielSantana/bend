@@ -540,11 +540,12 @@ function cli_build(bin: string, file: string, relaxed: boolean): void {
 
 // cli_library builds the program as a page's module, <out>.wasm.js and its
 // <out>.wasm, with the emcc of $EMCC or PATH: the runtime as wasm32 with
-// effs/web.c and the effects' x_web.c, and effs/web.js, whose run() a page
-// calls. It builds under a fixed name, so no output name reaches emcc or the
-// module, which finds its .wasm by its own URL. Only musttail calls leave
-// their frame: wasm passes a struct, as Env, by a pointer into it. Loops
-// go through SIMD; straight-line code is slower there.
+// effs/web.c and the effects' x_web.c; its `!`s as WGSL, which effs/gpu_web.c
+// and web_gpu.js run; and effs/web.js, whose run() a page calls. It builds
+// under a fixed name, so no output name reaches emcc or the module, which
+// finds its .wasm by its own URL. Only musttail calls leave their frame: wasm
+// passes a struct, as Env, by a pointer into it. Loops go through SIMD;
+// straight-line code is slower there.
 function cli_library(book: Bend.Book, out: string): void {
   const effs = path.join(Bend.BEND_DIR, "effs");
   const emcc = process.env.EMCC || "emcc";
@@ -557,8 +558,8 @@ function cli_library(book: Bend.Book, out: string): void {
     }
   }
   try {
-    const c = Comp.compile_book(book,
-      fs.readFileSync(path.join(effs, "web.c"), "utf8"));
+    const c = Comp.compile_book(book, ["web.c", "gpu_web.c"].map((f) =>
+      fs.readFileSync(path.join(effs, f), "utf8")).join("\n"));
     fs.writeFileSync(at("bend.c"), c);
     fs.writeFileSync(at("gpu.js"), `const GPU = ${JSON.stringify(
       /^#define BANGS 0$/m.test(c) ? null : Wgsl.lane(c, dir, emcc))};\n`);
@@ -571,8 +572,8 @@ function cli_library(book: Bend.Book, out: string): void {
       "-sEXPORTED_RUNTIME_METHODS=FS,HEAPU8,HEAPU32",
       "-sINCOMING_MODULE_JS_API=arguments,locateFile,mainScriptUrlOrBlob,"
         + "onExit,preRun,print,printErr,thisProgram",
-      "--extern-post-js", at("gpu.js"), "--extern-post-js",
-      path.join(effs, "web.js"), at("bend.c"),
+      ...[at("gpu.js"), path.join(effs, "web_gpu.js"), path.join(effs, "web.js")]
+        .flatMap((f) => ["--extern-post-js", f]), at("bend.c"),
       "-o", at("bend.js")], { stdio: "inherit" });
     if (got.status !== 0) {
       throw "Error: " + (got.error ? "no " + emcc + " on PATH or at $EMCC"

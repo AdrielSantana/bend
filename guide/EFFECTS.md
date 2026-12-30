@@ -144,15 +144,28 @@ the program traps, or its `signal` aborts it. It takes:
   cross-origin isolated (`COOP: same-origin`, `COEP: require-corp`); on any
   other the program runs on one.
 - `signal`: an `AbortSignal` that ends the program.
+- `device(text)`: told where the program's `!`s run each time that changes, and
+  why.
+
+A `!` runs on the GPU through WebGPU. The browser compiles its shader for some
+seconds while the program runs, and until that is done the `!`s run on the
+cores; they stay there where the browser lends no GPU, a software one or not
+enough of it. The GPU has a heap of its own, 256 MiB, and `args` that hold
+`"+RTS", "--gpu", "512MB", "-RTS"` give it another size: a page has room for
+1 GiB beside ten threads, for 384 MiB beside 32. `"off"` keeps every `!` on the
+cores. What a `!` takes and gives is copied there and back. A loop of more than
+2^18 turns in a `!` is an error here. If the GPU is lost while the program uses
+it, `run` throws. `gpu: "any"`, for a test, takes a software device too, and the
+first `!` waits for the shader.
 
 A page can call `run` again, or for two programs at once, each on a canvas of
 its own: on one, both would draw and both hear the keys. It needs Chrome 137,
 Firefox 153 or Safari 27, whose WebAssembly can await a promise; a program
 waits so for each frame, a second for one that a hidden page, or a display
 that is off, does not show. The heap is 2 GiB. There are no sockets, processes or
-audio, and a `!` runs on the cores. A browser gives the mouse (`Window.grab`)
-and the full screen only just after a click or a key, so the canvas asks again
-at each click, and that click is not the program's.
+audio. A browser gives the mouse (`Window.grab`) and the full screen only just
+after a click or a key, so the canvas asks again at each click, and that click
+is not the program's.
 
 An effect whose `.c` a page cannot run has a twin beside it, `x_web.c`, which
 `--library` builds instead: `window_web.c` is the pattern. It calls the page's

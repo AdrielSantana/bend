@@ -246,14 +246,18 @@ function window_on(canvas, title, w, h, send, shown) {
 // run starts the program and answers a promise of its exit code.
 //   canvas   where Window.open opens its one window; none, and it fails
 //   args     the program's arguments, after its name
-//   threads  its workers, 40 at most (each has a stack in the 4 GiB), where
+//   threads  its workers, 32 at most (each has a stack in the 4 GiB), where
 //            the page is cross-origin isolated (else one)
 //   files    what its files hold at the start, bytes or text by name
 //   save     called with the name and bytes of a file it wrote and closed
 //   print, error   called with each line of its output
+//   device   called with where its `!`s run, each time that changes: on the
+//            cores until the GPU's shader is compiled, and for good if there
+//            is no GPU or the GPU refuses it
+//   gpu      "any" runs them on a software device too and waits for it
 //   signal   an AbortSignal that ends it
 export function run({ canvas, args = [], threads, files = {}, save, signal,
-  print = console.log, error = console.error } = {}) {
+  print = console.log, error = console.error, device, gpu } = {}) {
   return new Promise((done, fail) => {
     const worker = new Worker(import.meta.url, { type: "module", name: "bend" });
     let win = null;
@@ -265,6 +269,7 @@ export function run({ canvas, args = [], threads, files = {}, save, signal,
     const page = {
       print, error,
       save: (name, data) => save?.(name, data),
+      device: (text) => device?.(text),
       exit: (code) => end(done, code),
       fail: (text) => end(fail, new Error(text)),
       open: (...at) => win = window_on(canvas, ...at,
@@ -275,10 +280,10 @@ export function run({ canvas, args = [], threads, files = {}, save, signal,
     worker.onerror = (ev) => end(fail, new Error(ev.message));
     const stop = () => end(fail, signal.reason);
     signal?.aborted ? stop() : signal?.addEventListener("abort", stop);
-    worker.postMessage({ args, files,
+    worker.postMessage({ args, files, gpu,
       canvas: canvas?.getContext("2d") != null,
       threads: Math.max(1, Math.min(threads ?? navigator.hardwareConcurrency,
-        40)) });
+        32)) });
   });
 }
 
@@ -289,11 +294,17 @@ export function run({ canvas, args = [], threads, files = {}, save, signal,
 function worker() {
   const post = (ask, ...xs) => postMessage([ask, ...xs], xs.filter((x) =>
     x instanceof ImageBitmap));
-  const turn = new MessageChannel();
+  const port = new MessageChannel();
   const evs  = [];
   const due  = [];
   let mod, through, open = false, grabs = false, back = 0;
   let shown = Promise.resolve();
+
+  // a turn of the event loop: what was sent here until now has come
+  const turn = () => new Promise((r) => {
+    port.port1.onmessage = r;
+    port.port2.postMessage(0);
+  });
 
   const page = {
     post,
@@ -330,11 +341,7 @@ function worker() {
       await page.show("frame", at, w, h);
       await Promise.race([slow ? last : shown,
         new Promise((r) => setTimeout(r, 1000))]);
-      // a turn of the event loop: what the page sent until now is in evs
-      await new Promise((r) => {
-        turn.port1.onmessage = r;
-        turn.port2.postMessage(0);
-      });
+      await turn();
       const now = evs.splice(0, max);
       now.forEach((ev, i) => mod.HEAPU32.set(ev, (to >>> 2) + 13 * i));
       back = performance.now();
@@ -361,6 +368,8 @@ function worker() {
       onExit: (code) => post("exit", code),
       preRun: [(m) => {
         mod = m;
+        m.gpu = gpu_lane({ mod, any: data.gpu === "any", turn,
+          tell: (text) => post("device", text) });
         for (const [name, held] of Object.entries(data.files)) {
           m.FS.mkdirTree("/" + name.replace(/[^/]*$/, ""));
           m.FS.writeFile("/" + name, held);
