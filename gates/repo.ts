@@ -49,6 +49,7 @@ allow("bend2/bend.ts", 48000);
 allow("bend2/comp.ts", 66000);
 allow("bend2/main.ts", 16000);
 allow("bend2/safe.ts", 24000);
+allow("bend2/wgsl.ts", 32000);
 allow("bend2/bendtt.lean", 64000);
 allow(/^bend2\/effs\/[a-z0-9_]+\.(c|js)$/);
 allow(/^bend2\/pack\/(\.gitignore|package\.json|tsconfig\.json|bun\.lock)$/);
