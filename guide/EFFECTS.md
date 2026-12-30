@@ -145,7 +145,8 @@ the program traps, or its `signal` aborts it. It takes:
   other the program runs on one.
 - `signal`: an `AbortSignal` that ends the program.
 
-A page can call `run` again, or for two programs at once. It needs Chrome 137,
+A page can call `run` again, or for two programs at once, each on a canvas of
+its own: on one, both would draw and both hear the keys. It needs Chrome 137,
 Firefox 153 or Safari 27, whose WebAssembly can await a promise; a program
 waits so for each frame, a second for one that a hidden page, or a display
 that is off, does not show. The heap is 2 GiB. There are no sockets, processes or
