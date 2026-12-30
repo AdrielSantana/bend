@@ -974,8 +974,11 @@ function ex_bin(f: Fn, n: N, t: Ty): Val {
   if (a.p !== undefined || b.p !== undefined) {
     return ex_ptr(op, a, b, t);
   }
-  return CMPS.includes(op) ? { s: cmp(op, a, b), t, b: true }
-    : arith(op, a, b, t);
+  const [x, y] = [a, b].map((v) => v.t.k === "int" ? lit_val(v) : null);
+  const k = x === null || y === null ? null : fold_bin(t, op, wrap(a.t, x),
+    wrap(b.t, y));
+  return k !== null ? lit(t, k) : CMPS.includes(op) ? { s: cmp(op, a, b), t,
+    b: true } : arith(op, a, b, t);
 }
 
 function cmp(op: string, a: Val, b: Val): string {
@@ -1008,7 +1011,16 @@ function arith(op: string, l: Val, r: Val, t: Ty): Val {
       ? { s: `(${val(a)} ${op} ${k}u)`, t } : { s: op === "/" ? `(${val(a)} >> ${
         k.toString(2).length - 1}u)` : `(${val(a)} & ${k - 1n}u)`, t };
   }
-  return { s: `(${val(a)} ${op} ${shift ? low(b) : val(b)})`, t };
+  return { s: `(${t.k === "f32" ? live([a, b]).join(` ${op} `)
+    : `${val(a)} ${op} ${shift ? low(b) : val(b)}`})`, t };
+}
+
+// Floats as text; WGSL refuses constants whose sum, quotient or logarithm is
+// no number, so one of a few that are all constants goes by a function.
+function live(vs: Val[]): string[] {
+  const xs = vs.map((v) => val(v));
+  return xs.some((x) => /[A-Za-z_]/.test(x.replace(/bitcast<f32>|\b\d\w*/g,
+    ""))) ? xs : [`f32_bits(bitcast<u32>(${xs[0]}))`, ...xs.slice(1)];
 }
 
 // The low word of most 64-bit results is the low words' own, and what is
@@ -1293,7 +1305,7 @@ function ex_call(f: Fn, n: N, t: Ty): Val {
     return given(`bitcast<i32>(countOneBits(${val(vs[0])}))`);
   }
   if (name in MATH) {
-    return given(`${MATH[name]}(${vs.map((v) => val(conv(v, F32)))
+    return given(`${MATH[name]}(${live(vs.map((v) => conv(v, F32)))
       .join(", ")})`);
   }
   const g = fun_of(f.u, name, vs);
@@ -2150,8 +2162,9 @@ fn pow_(x: f32, y: f32) -> f32 {
 // joins what they leave. Only a dispatch's end orders one group's writes
 // before another's reads: a parent whose last kid ran waits for the barrier
 // alone if every kid ran in this group and round (its mark), else for the
-// next round. A task that cannot fork waits (its top bit) for a wave that
-// runs, a narrow round's for the next round, which deals it a group.
+// next round. A task that cannot fork (its top bit) waits for a group's
+// worth of its like, or for the wave that runs all; in a narrow round, for
+// the next one, which deals it a group.
 const CAP = 1008;
 
 const KERNELS = (fid: number) => String.raw`
@@ -2217,7 +2230,7 @@ fn lpush(q: u32, t: vec2<u32>) {
   }
   Lq[q * ${CAP}u + at] = t;
   if (!waits(t)) {
-    atomicOr(&Lf[q], 1u);
+    atomicAdd(&Lf[q], 1u);
   }
 }
 
@@ -2248,7 +2261,7 @@ fn one(e: vec2<u32>, t: vec2<u32>, seq: u32, home: u32, grow: bool, narrow: bool
       let held = TAB[${fid + 3}u + ((k.y >> 8u) & 65535u) * 4u];
       let kid = vec2<u32>(k.x, k.y | (held << 31u));
       st_P(2u * (r.x + j), vec2<u32>(0xFFFFFFFFu));
-      if ((narrow && held == 0u) || grow) {
+      if (select(grow, held == 0u, narrow)) {
         lpush(q, kid);
       } else {
         gpush(kid);
@@ -2277,14 +2290,14 @@ fn waves(@builtin(workgroup_id) w: vec3<u32>,
         break;
       }
       let t = ld_S(queue(atomicLoad(&M[SIDE]), j));
-      if (i >= ${CAP}u) {
+      if (i >= ${CAP}u || (narrow && waits(t))) {
         gpush(t);
         continue;
       }
       Lq[i] = t;
       atomicAdd(&Lt[0u], 1u);
       if (!waits(t)) {
-        atomicOr(&Lf[0u], 1u);
+        atomicAdd(&Lf[0u], 1u);
       }
     }
   }
@@ -2293,7 +2306,7 @@ fn waves(@builtin(workgroup_id) w: vec3<u32>,
     let p = wave & 1u;
     storageBarrier();
     let m = min(workgroupUniformLoad(&Lt[p]), ${CAP}u);
-    let forks = workgroupUniformLoad(&Lf[p]) != 0u;
+    let forks = workgroupUniformLoad(&Lf[p]);
     if (m == 0u) {
       break;
     }
@@ -2301,7 +2314,8 @@ fn waves(@builtin(workgroup_id) w: vec3<u32>,
       atomicStore(&Lt[p], 0u);
       atomicStore(&Lf[p], 0u);
     }
-    let run = grow && (m >= ${GROUP}u || !forks);
+    let run = grow && (forks == 0u || forks >= ${GROUP}u);
+    let hold = grow && !run && m - forks < ${GROUP}u;
     let flush = (run && narrow) || wave == 255u;
     let e = vec2<u32>(me, (round << 8u) | wave);
     let dead = atomicLoad(&M[ERROR]) != 0u;
@@ -2313,7 +2327,7 @@ fn waves(@builtin(workgroup_id) w: vec3<u32>,
       let t = Lq[p * ${CAP}u + i];
       if (flush) {
         gpush(t);
-      } else if (grow && !run && waits(t)) {
+      } else if (hold && waits(t)) {
         lpush(p ^ 1u, t);
       } else {
         one(e, t, select(0u, 1u, run), home, grow && !run, narrow, p ^ 1u);
