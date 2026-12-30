@@ -171,12 +171,13 @@ const FUEL = 1 << 18;
 
 // Lanes, lanes a group, a page's u64 words, the tasks a half of the queue
 // holds, a lane's words in S before its stack: eight free lists' heads and
-// their counts, the late list, what its task left.
+// their counts, the late list, what its task left, the full lists of 32
+// classes and which there are.
 const LANES = 16384;
 const GROUP = 128;
 const PAGE = 128;
 const QCAP = 1 << 19;
-const OWN = 19;
+const OWN = 52;
 const ROW = 2 * LANES;
 
 // The header's u32 words, those the C counts from its LINEs and the rounds'.
@@ -1838,10 +1839,12 @@ function fn_param(f: Fn, p: N, v: Val, i: number): string[] {
 // WGSL's builtins give none (pow of a negative base, atan2 at the origin).
 //
 // The heap's first page is the host's, for a bang's first task: never freed.
-// Free lists: a lane keeps one for each of the eight small classes, of 256
-// words at most, and gives a full one to the class's stack; a larger block
-// goes there alone. A class has two stacks, one popped and one pushed, which
-// the plan swaps: what is popped was written in an earlier dispatch.
+// Free lists: a lane has one for each of the eight small classes; one that
+// holds 256 words is full, as a larger block is alone. What it frees is its
+// own to take again until its next dispatch, which begins by giving the full
+// ones to their class's stack. A class has two stacks, one popped and one
+// pushed, which the plan swaps: what is popped was written in an earlier
+// dispatch.
 //
 // Nothing orders one lane's plain read of a shared node before another's
 // use of its memory but a dispatch's end. So the last owner takes a node back
@@ -1953,8 +1956,29 @@ fn bank_pop(c: u32) -> u32 {
   return 0u;
 }
 
+fn full_put(e: vec2<u32>, c: u32, h: u32) {
+  P[2u * h + 1u] = S[e.x + (20u + c) * LANES];
+  S[e.x + (20u + c) * LANES] = h;
+  S[e.x + 19u * LANES] = S[e.x + 19u * LANES] | (1u << c);
+}
+
+fn full_take(e: vec2<u32>, c: u32) -> u32 {
+  let h = S[e.x + (20u + c) * LANES];
+  if (h != 0u) {
+    let next = P[2u * h + 1u];
+    S[e.x + (20u + c) * LANES] = next;
+    if (next == 0u) {
+      S[e.x + 19u * LANES] = S[e.x + 19u * LANES] & ~(1u << c);
+    }
+  }
+  return h;
+}
+
 fn heap_miss(e: vec2<u32>, c: u32) -> u32 {
-  var h = bank_pop(c);
+  var h = full_take(e, c);
+  if (h == 0u) {
+    h = bank_pop(c);
+  }
   var n = 256u >> min(c, 8u);
   if (h == 0u) {
     let pages = 1u << (max(c, 7u) - 7u);
@@ -1997,13 +2021,13 @@ fn heap_free(e: vec2<u32>, c: u32, h: u32) {
     return;
   }
   if (c >= 8u) {
-    bank_push(c, h);
+    full_put(e, c, h);
     return;
   }
   var next = S[e.x + c * LANES];
   var n = S[e.x + (c + 8u) * LANES];
   if (n == 256u >> c) {
-    bank_push(c, next);
+    full_put(e, c, next);
     next = 0u;
     n = 0u;
   }
@@ -2038,7 +2062,17 @@ fn rfc_last(e: vec2<u32>, t: vec2<u32>) -> vec2<u32> {
   return vec2<u32>(loc, t.y & 0x7FFFFFFFu);
 }
 
+// What a lane does first: it gives its full lists, and drops the shared
+// nodes it was the last to own.
 fn late(e: vec2<u32>) {
+  for (var k = 0u; k < ${FUEL}u; k++) {
+    let full = S[e.x + 19u * LANES];
+    if (full == 0u || ((k & 4095u) == 4095u && spent(k))) {
+      break;
+    }
+    let c = countTrailingZeros(full);
+    bank_push(c, full_take(e, c));
+  }
   var r = S[e.x + 16u * LANES];
   S[e.x + 16u * LANES] = 0u;
   for (var k = 0u; k < ${FUEL}u; k++) {
