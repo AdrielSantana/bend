@@ -1140,11 +1140,12 @@ function arg_key(k: Name, i: number): string {
   return k + "~" + i;
 }
 
-function file_new(book: Bend.Book, js: boolean) {
+function file_new(book: Bend.Book, js: boolean, web = "") {
   PROBES.length = 1;
   return {
     book,
     js,
+    web,
     bangs: new Set<Name>(),
     sites: new Map<Name, number>(),
     srcs: new Map<Name, Set<Name> | null>(),
@@ -2794,8 +2795,9 @@ function c_header(segs: Seg[], clos: string[]): string {
   `#define WL_LAST(X) switch (war) { ${reg("case #: r# = (X); break;")} }`,
   `#define WL_SAVE(V) ${reg("(V)[#] = r#;", resw)}`,
   `#define WL_TAKE(V) ${reg("r# = (V)[#];", resw)}`,
-  `#define WL_SIG Env e, DEV Term* sp, u32 seq, u32 rn, Term ${ws.join(
-    ", Term ")}`, `#define WL_ALL e, sp, seq, rn, ${ws.join(", ")}`,
+  `#define WL_SIG DEV u64* mem, DEV u64* alc, DEV Term* sp, u32 seq, u32 rn,\
+  Term ${ws.join(", Term ")}`,
+  `#define WL_ALL e.mem, e.alc, sp, seq, rn, ${ws.join(", ")}`,
   `#define WL_TABLE ${entries.map((s) => `WL_X(${s.fid})`).join(" ")
     } WL_X(FID_EXIT)`, `#define MAIN_FID ${seg_fid("main")}`,
   `#define BLK_SHR ${Number(fact("type", "Array"))}`);
@@ -2803,8 +2805,9 @@ function c_header(segs: Seg[], clos: string[]): string {
     `CONSTV u64 TAB_${i}[] = { ${r} };`)].join("\n\n");
 }
 
-export function compile_book(book: Bend.Book): string {
-  FL = file_new(main_pure(book), false);
+// web is what a page changes of the runtime (effs/web.c), or none
+export function compile_book(book: Bend.Book, web = ""): string {
+  FL = file_new(main_pure(book), false, web);
   file_book(["main", ...RUNTIME_ADTS]);
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
@@ -2829,7 +2832,7 @@ export function compile_book(book: Bend.Book): string {
     return (dev.has(seg.fid) ? out : ["#if !DEVICE", ...out, "#endif"])
       .join("\n");
   }).join("\n\n");
-  const reqs = [...FL.effs.values()].map(([m, src]) => c_ids(src, m)).join("");
+  const reqs = web + [...FL.effs.values()].map(([m, src]) => c_ids(src, m)).join("");
   // emitted C names no ids, so only the runtime is scanned
   const raw = c_ids(runtime_c("\0", "\0", "\0", "\0")).split("\0");
   const c = String.raw({ raw }, tabs, img, text, reqs);
@@ -3283,7 +3286,7 @@ using namespace metal;
 #define UNLOCK(l)  __atomic_store_n(&(l), 0, __ATOMIC_RELEASE)
 #define WL_FN      FAR PRESERVE(preserve_none) Term
 #define WL_CASE(F) WL_FN WL_##F(WL_SIG) {
-#define WL_OPEN    { WL_BANK u32 rn;
+#define WL_OPEN    { Env e = { mem, alc }; WL_BANK u32 rn;
 #define WL_JMP(F)  __attribute__((musttail)) return WL_##F(WL_ALL)
 #define WL_DYN(F)  __attribute__((musttail)) return wl_tab[F](WL_ALL)
 #endif
@@ -3312,7 +3315,8 @@ using namespace metal;
   } \
   WL_PUSHN(N);
 #define WL_ROOM(N) \
-  if (DEVICE && sp + (N) * CUBE >= e.mem + STAT_OFF + CUBE) { \
+  if (${FL.web ? "sp + (N) > stk_end"
+    : "DEVICE && sp + (N) * CUBE >= e.mem + STAT_OFF + CUBE"}) { \
     err_post(e.mem, ERR_DEEP); \
     return 0; \
   }
@@ -3456,7 +3460,7 @@ static CUfunction gpu_pso;
 static CUdeviceptr gpu_front;
 #endif
 static bool io_gpu;
-static DEV Term*  io_stk;
+static DEV Term*  io_stk;${FL.web && "\nstatic __thread Term* stk_end;"}
 
 static const char* CLI_HELP =
   "usage: %s [+RTS options -RTS] [arguments]\n"
@@ -4729,9 +4733,9 @@ static void* pool_mmap(u64 bytes) {
 }
 
 static Term* pool_stack(void) {
-  u64   len = 1ull << 31;
+  u64   len = 1ull << ${FL.web ? "(io_stk ? 25 : 29)" : 31};
   u64   alt = 4 * SIGSTKSZ;
-  char* p   = pool_mmap(len + 16384 + alt);
+  char* p   = pool_mmap(len + 16384 + alt);${FL.web && "\n  stk_end = (Term*)(p + len);"}
   if (mprotect(p + len, 16384, PROT_NONE)) {
     err_fail("stack guard failed");
   }
@@ -5324,7 +5328,7 @@ static bool corpus_grow(u64* H, u64 need) {
 static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
   io_gpu     = gpu;
   KEEP_WORDS = gpu ? CHUNK : CAP_WORDS;
-  u64 size   = (!gpu ? 1ull << 33 : bytes != 0 ? bytes : gpu_span())
+  u64 size   = (!gpu ? 1ull << ${FL.web ? 31 : 33} : bytes != 0 ? bytes : gpu_span())
     & ~16383ull;
   CORPUS     = gpu ? gpu_map(size) : corpus_map(size);
   u64* H     = CORPUS;
@@ -5392,8 +5396,8 @@ typedef void (*IoCall)(IoWork* w);
 typedef Term (*IoPack)(Env e, IoWork* w);
 
 struct IoWork {
-  intptr_t hand;
-  intptr_t made;
+  int64_t  hand;
+  int64_t  made;
   u32      word;
   u64      size;
   char*    data;

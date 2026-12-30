@@ -41,6 +41,7 @@ const USAGE = [
   ["bend <file.bend> [args]", "check the file, then run main with args"],
   ["bend <file.bend> -o <out>", "build a binary, or C, JS, .mjs or BendTT by extension"],
   ["bend <file.bend> -o <out> --relaxed-math", "a binary whose Metal ! may reorder and fuse floats"],
+  ["bend <file.bend> --library -o <out>.wasm.js", "a page's module: its run({canvas}) starts the program (emcc)"],
   ["bend <file.bend> --check-only", "check the file and its imports; run nothing"],
   ["bend <file.bend> --verdict", "check it, then recheck it with the proven kernel"],
   ["bend <file.bend> --publish [<name>@<version>]", "publish the file and its imports; a name needs login"],
@@ -247,6 +248,7 @@ async function cli_file(args: string[]): Promise<void> {
   let checkup = false;
   let publish = false;
   let relaxed = false;
+  let library = false;
   let named: string | undefined;
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
@@ -256,6 +258,8 @@ async function cli_file(args: string[]): Promise<void> {
       only = true;
     } else if (a === "--relaxed-math") {
       relaxed = true;
+    } else if (a === "--library") {
+      library = true;
     } else if (a === "--verdict") {
       verdict = true;
     } else if (a === "--checkup") {
@@ -302,6 +306,9 @@ async function cli_file(args: string[]): Promise<void> {
     cli_fail("--checkup takes no -o: a binary holds one main, so build each"
       + " import alone");
   }
+  if (library && (outs.length === 0 || !outs.every((o) => o.endsWith(".wasm.js")))) {
+    cli_fail("--library builds -o <out>.wasm.js (a JS module is -o <out>.mjs)");
+  }
   try {
     if (file.endsWith(".html")) {
       return await cli_bundle(file, outs[0]);
@@ -326,27 +333,31 @@ async function cli_file(args: string[]): Promise<void> {
       t.$ === "Def" && t.i !== undefined ? t.i.map(path_real) : [])]);
     const outputs = new Map<string, string>();
     for (const out of outs) {
-      const binary = !/\.(mjs|c?js|c|bendtt)$/.test(out);
+      // what is written beside <out>: a library's .wasm, a binary's .gpu
+      const beside = library ? out.slice(0, -3)
+        : /\.(mjs|c?js|c|bendtt)$/.test(out) ? out : out + ".gpu";
       const full = path.resolve(out);
       const at = path.join(path_real(path.dirname(full)), path.basename(full));
-      for (const key of binary ? [at, at + ".gpu"] : [at]) {
+      for (const key of new Set([at, path.join(path.dirname(at), path.basename(beside))])) {
         const other = outputs.get(key);
         if (other !== undefined) {
           cli_fail("-o " + out + " conflicts with -o " + other);
         }
         outputs.set(key, out);
       }
-      if (output_conflicts(out, ins)) {
-        cli_fail("-o " + out + " is a file the program reads, or a directory");
-      }
-      // A binary's GPU build also writes <binary>.gpu.
-      if (binary && output_conflicts(out + ".gpu", ins)) {
-        cli_fail("GPU output " + out + ".gpu is a file the program reads, or a"
-          + " directory");
+      for (const name of new Set([out, beside])) {
+        if (output_conflicts(name, ins)) {
+          cli_fail("-o " + out + " writes " + name + ", a file the program reads,"
+            + " or a directory");
+        }
       }
     }
     for (const out of outs) {
-      cli_emit(book, out, relaxed);
+      if (library) {
+        cli_library(book, out);
+      } else {
+        cli_emit(book, out, relaxed);
+      }
     }
   } catch (e) {
     cli_say(2, book_err(e) + "\n");
@@ -523,6 +534,49 @@ function cli_build(bin: string, file: string, relaxed: boolean): void {
       env: { ...process.env, BENDRTS: "" } }).status !== 0) {
       throw "Error: " + path.basename(cmd) + " failed to build " + bin;
     }
+  }
+}
+
+// cli_library builds the program as a page's module, <out>.wasm.js and its
+// <out>.wasm, with the emcc of $EMCC or PATH: the runtime as wasm32 with
+// effs/web.c and the effects' x_web.c, and effs/web.js, whose run() a page
+// calls. It builds under a fixed name, so no output name reaches emcc or the
+// module, which finds its .wasm by its own URL. Only musttail calls leave
+// their frame: wasm passes a struct, as Env, by a pointer into it. Loops
+// go through SIMD; straight-line code is slower there.
+function cli_library(book: Bend.Book, out: string): void {
+  const effs = path.join(Bend.BEND_DIR, "effs");
+  const emcc = process.env.EMCC || "emcc";
+  const dir  = fs.mkdtempSync(path.join(os.tmpdir(), "bend-"));
+  const at   = (name: string) => path.join(dir, name);
+  const twin = (c: string) => c.replace(/\.c$/, "_web.c");
+  for (const tld of Object.values(book.tlds)) {
+    if (tld.$ === "Def") {
+      tld.i = tld.i?.map((x) => fs.existsSync(twin(x)) ? twin(x) : x);
+    }
+  }
+  try {
+    fs.writeFileSync(at("bend.c"), Comp.compile_book(book,
+      fs.readFileSync(path.join(effs, "web.c"), "utf8")));
+    const got = child.spawnSync(emcc, ["-std=gnu11", "-O3", "-pthread",
+      "-mtail-call", "-fno-optimize-sibling-calls", "-msimd128",
+      "-fno-slp-vectorize", "-Wno-ignored-attributes", "-sJSPI",
+      "-sMODULARIZE", "-sEXPORT_ES6", "-sEXPORT_NAME=bend",
+      "-sENVIRONMENT=worker", "-sEXIT_RUNTIME", "-sINITIAL_MEMORY=4294901760",
+      "-sABORTING_MALLOC=0", "-sSTACK_SIZE=262144", "-sPTHREAD_POOL_SIZE=Module.threads-1",
+      "-sEXPORTED_RUNTIME_METHODS=FS,HEAPU8,HEAPU32",
+      "-sINCOMING_MODULE_JS_API=arguments,locateFile,mainScriptUrlOrBlob,"
+        + "onExit,preRun,print,printErr,thisProgram",
+      "--extern-post-js", path.join(effs, "web.js"), at("bend.c"),
+      "-o", at("bend.js")], { stdio: "inherit" });
+    if (got.status !== 0) {
+      throw "Error: " + (got.error ? "no " + emcc + " on PATH or at $EMCC"
+        : emcc + " failed") + ": " + out + " needs Emscripten 6";
+    }
+    fs.copyFileSync(at("bend.js"), out);
+    fs.copyFileSync(at("bend.wasm"), out.slice(0, -3));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 

@@ -118,6 +118,45 @@ alone, as `sleep.js` does. An effect that can meet a steady backlog
 parks before its first try, as on the C side. `io_sys()` is `libc` through `bun:ffi`
 (`read`, `recv`, `select`, `errno`); `tcp_accept.js` shows the full shape.
 
+## A page
+
+`bend x.bend --library -o x.wasm.js` builds the program for a web page, with
+Emscripten's `emcc` (from `PATH`, or `$EMCC`): an ES module, and `x.wasm`,
+which the module finds beside itself.
+
+```js
+import { run } from "./x.wasm.js";
+const code = await run({ canvas, args: ["800", "600"] });
+```
+
+`run` starts the program on a worker and answers its exit code; it throws if
+the program traps, or its `signal` aborts it. It takes:
+
+- `canvas`: where the program's one window opens. The page styles its box and
+  may change it at any time; a canvas with no size of its own gets the
+  window's. With no canvas, or while a window is open, `Window.open` fails.
+- `args`, `print(line)` and `error(line)`: the command line and the output.
+- `files` and `save(name, bytes)`: files live in memory. `files` holds, by
+  name, those there at the start; `save` is told of each one the program
+  wrote and closed, and the page keeps it where it likes.
+- `threads`: a worker a core when left out. Threads need a page that is
+  cross-origin isolated (`COOP: same-origin`, `COEP: require-corp`); on any
+  other the program runs on one.
+- `signal`: an `AbortSignal` that ends the program.
+
+A page can call `run` again, or for two programs at once. It needs Chrome 137,
+Firefox 153 or Safari 27, whose WebAssembly can await a promise; a program
+waits so for each frame, and stands still while the page is hidden or the
+display is off. The heap is 2 GiB. There are no sockets, processes or
+audio, and a `!` runs on the cores. A browser gives the mouse (`Window.grab`)
+and the full screen only just after a click or a key, so the canvas asks again
+at each click, and that click is not the program's.
+
+An effect whose `.c` a page cannot run has a twin beside it, `x_web.c`, which
+`--library` builds instead: `window_web.c` is the pattern. It calls the page's
+side through `EM_JS` and `Module.page` (`effs/web.js`), and may await
+(`EM_ASYNC_JS`). `effs/web.c` is what a page changes of the runtime itself.
+
 ## A complete example
 
 `main.bend`:

@@ -236,7 +236,7 @@ def add_zero(x):
   UDP buffers fit IPv4's 65,507-byte payload limit.
 - No TLS, HTTP library, JSON or regex for now (you can add them as foreigns).
 - Targets are C, Metal, CUDA and JavaScript; Lua, Luau and Python are planned.
-- The JavaScript target runs on one core and has no graphics or audio.
+- The JavaScript target runs on one core and has no graphics or audio. A web page runs a program on every core, with its window on a canvas, through `--library` (WebAssembly, built by Emscripten; `guide/EFFECTS.md`).
 - Parallelism requires balanced calls. Flexible parallelism will be added later.
 - Atomic arrays shared across threads are experimental and need `@unsafe`.
 - One GPU per program, one event loop, and no multi-machine execution yet.
