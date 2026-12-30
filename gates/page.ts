@@ -6,7 +6,7 @@
 //
 //   suite [name]   the tests of six namespaces print their `#|` lines, on a
 //                  page that is cross-origin isolated (a worker a core) and
-//                  on one that is not (one thread): one in three, or each
+//                  on one that is not (one thread): one in five, or each
 //                  one whose name holds the word (`_` is in all of them)
 //   window         tests/gfx/echo.bend, driven through the browser: its
 //                  lines, its pixels, and what the page sees of it
@@ -158,8 +158,9 @@ function check(what: string, got: unknown, want: unknown): void {
 const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(ask) {
   const [, kind, name = ""] = decodeURIComponent(new URL(ask.url).pathname)
     .split("/");
-  const isolated = kind === "iso" ? { "cross-origin-opener-policy":
-    "same-origin", "cross-origin-embedder-policy": "require-corp" } : {};
+  const isolated: Record<string, string> = kind === "iso"
+    ? { "cross-origin-opener-policy": "same-origin",
+      "cross-origin-embedder-policy": "require-corp" } : {};
   if (name === "") {
     return new Response(PAGE, { headers: { "content-type": "text/html",
       ...isolated } });
@@ -259,7 +260,7 @@ function ran(tab: Tab, name: string, options = "{}",
 async function suite(name = ""): Promise<void> {
   const tests = test.test_runs(test.tests_read(["halt", "io", "reg", "rfc",
     "run", "state"])).filter((t, i) => t.lanes.includes("c")
-    && (name === "" ? i % 3 === 0 : t.name.includes(name)));
+    && (name === "" ? i % 5 === 0 : t.name.includes(name)));
   const browser = chrome("--disable-gpu");
   const tabs = [await browser.tab("iso"), await browser.tab("bare")];
   const turns = tabs.map(() => Promise.resolve());

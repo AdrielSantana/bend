@@ -275,8 +275,10 @@ export function run({ canvas, args = [], threads, files = {}, save, signal,
     worker.onerror = (ev) => end(fail, new Error(ev.message));
     const stop = () => end(fail, signal.reason);
     signal?.aborted ? stop() : signal?.addEventListener("abort", stop);
-    worker.postMessage({ args, files, canvas: canvas?.getContext("2d") != null, threads:
-      Math.max(1, Math.min(threads ?? navigator.hardwareConcurrency, 40)) });
+    worker.postMessage({ args, files,
+      canvas: canvas?.getContext("2d") != null,
+      threads: Math.max(1, Math.min(threads ?? navigator.hardwareConcurrency,
+        40)) });
   });
 }
 

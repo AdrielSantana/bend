@@ -68,8 +68,8 @@ Term window_open_run(Env e, Term* f, IoWork* w) {
     : window_js_open(title, wide, high) ? 0 : ENOTSUP;
   free(title);
   if (q != 0) {
-    return io_fail(e, q, q == ENOTSUP
-      ? "Window.open: run() was given no canvas to draw on, or it has a window" : NULL);
+    return io_fail(e, q, q == ENOTSUP ? "Window.open: run() was given no"
+      " canvas to draw on, or it has a window" : NULL);
   }
   window_one.w   = wide;
   window_one.h   = high;

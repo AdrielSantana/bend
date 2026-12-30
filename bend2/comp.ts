@@ -358,23 +358,10 @@ function probe(k: Name): Of<"Var"> {
   return p;
 }
 
-function term_same(a: HTerm, b: HTerm, d = 1 << 29): boolean {
-  const x = Bend.term_strip(a);
-  const y = Bend.term_strip(b) as any;
-  const key = (t: HTerm) => JSON.stringify(Bend.term_lower(t, d), (k, v) =>
-    k === "s" ? undefined : v?.$ === "Ann" ? Bend.term_strip(v) : v);
-  if (x === y || x.$ !== y.$) {
-    return x === y;
-  }
-  if (x.$ === "Lam") {
-    const v: HTerm = Bend.Var(x.k, d);
-    return x.k === y.k && x.q?.$ === y.q?.$ && term_same(x.f(v), y.f(v), d + 1);
-  }
-  return x.$ === "App" ? term_same(x.f, y.f, d) && term_same(x.x, y.x, d)
-    : x.$ === "Ctr" ? x.k === y.k && x.x.length === y.x.length
-      && x.x.every((t, i) => term_same(t, y.x[i], d))
-    : x.$ === "Mat" ? x.k === y.k && term_same(x.h, y.h, d)
-      && term_same(x.m, y.m, d) : key(x) === key(y);
+function term_same(a: HTerm, b: HTerm): boolean {
+  const key = (t: HTerm) => JSON.stringify(Bend.term_lower(t, 1 << 29),
+    (k, v) => k === "s" ? undefined : v?.$ === "Ann" ? Bend.term_strip(v) : v);
+  return key(a) === key(b);
 }
 
 function probe_of(t: HTerm): Of<"Var"> {
@@ -907,20 +894,19 @@ function arm_self(arm: HTerm, n: number, self: HTerm,
   const ps: Of<"Var">[] = [];
   const go = (t: HTerm, top: boolean): HTerm => {
     const s = Bend.term_force(t);
-    const lam = s.$ === "Lam";
-    const hd = top && lam && ps.length < n;
+    const hd = top && s.$ === "Lam" && ps.length < n;
     if (term_const(s)) {
       return s;
     }
     if (s.$ === "Ctr" && ps.length && term_same(s, back(ps))) {
       return self;
     }
-    if (lam || s.$ === "Let") {
+    if (s.$ === "Lam" || s.$ === "Let") {
       const o = term_open(s);
       hd && ps.push(o.ps[0]);
       const b = go(o.b, hd);
       const vs = s.$ === "Lam" ? [] : s.v.map((v) => go(v, false));
-      if (b === o.b && vs.every((v, j) => v === s.v[j])) {
+      if (b === o.b && vs.every((v, j) => v === (s as Of<"Let">).v[j])) {
         return s;
       }
       const l = (s.$ === "Lam"
@@ -1231,6 +1217,10 @@ function file_book(roots: Name[]): void {
           FL.bangs.add(s.k);
         }
         if (!intr_of(s.k)) {
+          const to = tld_of(s.k);
+          if (to.$ === "Def" && !fun_runs(to)) {
+            die("a live call into the law " + Bend.name_key(s.k));
+          }
           src_add(s.k);
           FL.sites.set(s.k, (FL.sites.get(s.k) ?? 0) + 1);
         }
@@ -1368,7 +1358,7 @@ function spare_flush(sc: Scope): void {
 function seg_new(name: string, ret: Lay, vals: Val[],
   frame: Seg["frame"] = null): Seg {
   return { fid: name && seg_fid(name), def: name, ret, lines: [],
-    params: vals.flatMap((v) => v.ws), ks: vals.flatMap((v) => v.lay.ks),
+    params: val_words(vals), ks: vals.flatMap((v) => v.lay.ks),
     frame, refs: new Set(), tab: 0, spin: false, fork: false, native: false };
 }
 
@@ -1442,10 +1432,8 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   const ws = emit_hold(sc, node.ks.map((_, j) =>
     taken ? `${fb}[${j}]` : `e.mem[${sp} + ${j}]`), "f", node.ks);
   const spare = { words: n, name: sp, taken };
-  if (r === null && tail) {
-    sc.spares.push(spare);
-  } else if (r === null) {
-    spare_free(sc, spare);
+  if (r === null) {
+    tail ? sc.spares.push(spare) : spare_free(sc, spare);
   }
   return val_arm(val_new(ws, node, node.ks.map(() => r)));
 }
@@ -1462,6 +1450,10 @@ function val_new(ws: string[], lay: Lay, rs: (string | null)[] = [],
   stat = false): Val {
   return { ws, lay, stat,
     rs: ws.map((_, j) => lay.ks[j] === "box" && rs[j] || null) };
+}
+
+function val_words(vs: Val[]): string[] {
+  return vs.flatMap((v) => v.ws);
 }
 
 function val_arm(v: Val, k = Object.keys(v.lay.arms!)[0]): Val[] {
@@ -1511,7 +1503,7 @@ function val_arms(sc: Scope, lay: Lay, sel: string, read: (k: Name) => Val[],
     val_to(al, f, lay.arms![k][j]));
   if (arms.length <= 1) {
     const fs = arms.flatMap((k) => vs(sc, k));
-    return val_new(fs.flatMap((f) => f.ws), lay, fs.flatMap((f) => f.rs));
+    return val_new(val_words(fs), lay, fs.flatMap((f) => f.rs));
   }
   const out = emit_hold(sc, lay.ks.map(() => "0"), "o", lay.ks);
   const t = emit_alias(sc, sel, "t");
@@ -1693,11 +1685,9 @@ function memo<K, V>(m: { get(k: K): V | undefined; set(k: K, v: V): void },
 // Unit
 // ====
 
-function unit_new(name: string, emit: () => void): Unit {
-  // unit_emit fills the rest
-  const u = { name, emit } as Unit;
-  FL.units.set(name, u);
-  return u;
+// unit_emit fills the rest
+function unit_new(name: string, emit: () => void): void {
+  FL.units.set(name, { name, emit } as Unit);
 }
 
 function unit_emit(u: Unit): void {
@@ -2063,7 +2053,7 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
 function emit_spin(sc: Scope, ck: Spine): Val {
   const k = ck.k!;
   const { lays, ret } = fun_of(k);
-  const ws = emit_args(sc, ck).flatMap((v) => v.ws);
+  const ws = val_words(emit_args(sc, ck));
   const name = emit_native(sc, k);
   const o = name_local(sc, "o");
   const out = val_new(ret.ks.map((kd, j) =>
@@ -2092,35 +2082,29 @@ function emit_open(k: Name): [Scope, Val[]] {
 }
 
 // whether every box of A's layout is an Array, which holds no subterm
-function ty_flat(A: HTerm | null): boolean {
+function ty_flat(A: HTerm): boolean {
   const t = ty_adt(A);
-  const lay = lay_of(A);
-  const tld = t === null ? undefined : tld_of(t.k);
-  return !lay.ks.includes("box") || t?.k === "Array" || lay !== BOX
-    && tld?.$ === "ADT" && tld.c.every((c) =>
-      ctr_doms(c, t!.x).every((F) => ty_flat(F)));
+  const { ks, arms } = lay_of(A);
+  return !ks.includes("box") || t?.k === "Array" || arms !== null
+    && Object.keys(arms).every((k) =>
+      ctr_doms(FL.book.ctrs[k], t!.x).every(ty_flat));
 }
 
 // A loop of a checked def whose one Nat is all it can descend on (the
 // rest flat) ends within that Nat's turns: it reads the error word once,
 // on entry. A loop over a structure polls every turn, since a lane out
 // of heap builds cycles at HEAP_OFF.
-function nat_bound(k: Name): boolean {
-  const { live, lays } = fun_of(k);
-  const tld = tld_of(k);
-  return tld?.$ === "Def" && tld.u !== true
-    && lays.flatMap((l) => l.ks).filter((x) => x === "w64").length === 1
-    && live.every(([, , A]) => ty_flat(A));
-}
-
 function emit_native(sc: Scope, k: Name): string {
   const name = name_id("spin_", k);
-  memo(FL.units, "spin " + k, (n) => unit_new(n, () => {
+  const unit = "spin " + k;
+  FL.units.has(unit) || unit_new(unit, () => {
     const [sl, vals] = emit_open(k);
     const seg = Object.assign(sl.seg, { fid: name, native: true });
     emit_body(sl, fun_of(k).h!, tld_of(k).T, vals,
       val_new(seg.ret.ks.map((_, j) => `o[${j}]`), seg.ret));
-    const bound = seg.spin && nat_bound(k);
+    const bound = seg.spin && !(tld_of(k) as Bend.Def).u
+      && seg.ks.filter((x) => x === "w64").length === 1
+      && fun_of(k).live.every(([, , A]) => ty_flat(A));
     const body = [...seg_text([...bound ? [] : ["u32 wpoll = 0;"],
       ...seg.ks.flatMap((kd, i) => arr_q(kd) ? [`Term h${i} = r${i};`] : []),
       ...seg_take(seg), bound ? "WL_LOOP" : "WL_SPIN"], 1), ...seg_text(seg.lines, 2), "  break;", "  }", "  return 1;", "}"];
@@ -2130,7 +2114,7 @@ function emit_native(sc: Scope, k: Name): string {
     const head = `${q} Term ${name}(Env e, THR Term* o${seg.ks.map((kd, i) =>
       `, ${lay_c(kd)} r${i}` + (arr_q(kd) ? `, u64 q${i}` : "")).join("")})`;
     FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...body] });
-  }));
+  });
   return seg_ref(sc, name);
 }
 
@@ -2192,11 +2176,7 @@ function emit_ctr(sc: Scope, x: Of<"Ctr">, ty: HTerm | null,
       ? `(${vs[0].ws.map((w, i) => `((u64)${w} << ${i})`).join(" | ")})`
       : `term_word(e, ${vs[0].ws[0]})`], word ?? BOX);
   }
-  const d = sc.def, hot = ["ctr", d, x.k, ty_key(adt)].join(" ");
-  if (!FL.heat.has(hot)) {
-    FL.heat.add(hot);
-    fact_when("ctr", x.k, () => facts_ctr(d, ctr, adt.x));
-  }
+  fact_when("ctr", x.k, () => facts_ctr(sc.def, ctr, adt.x));
   const pos = at ?? lay_of(adt);
   const seen = memo(FL.consts, pos, () => new Map<HTerm, Val>());
   if (seen.has(x)) {
@@ -2207,7 +2187,7 @@ function emit_ctr(sc: Scope, x: Of<"Ctr">, ty: HTerm | null,
   const vs = emit_each(sc, flds, lay.arms![x.k], ctr_doms(ctr, adt.x));
   const fs = vs.map((f, j) => val_to(sc, f, lay.arms![x.k][j]));
   const tag = arms.length > 1 ? [String(arms.indexOf(x.k))] : [];
-  const ws = [...tag, ...fs.flatMap((f) => f.ws)];
+  const ws = [...tag, ...val_words(fs)];
   const v = val_new(lay.ks.map((_, j) => ws[j] ?? "0"), lay,
     [...tag.map(() => null), ...fs.flatMap((f) => f.rs)],
     vs.every((f) => f.stat));
@@ -2331,9 +2311,6 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
       if (m.tld?.$ === "ADT") {
         return emit_zero(ty);
       }
-      if (!def_foreign(m.tld)) {
-        die(`a live call into the law ${Bend.name_key(g.k)}`);
-      }
       return val_new([seg_clo(sc, seg_fid(g.k),
         emit_each(sc, m.args, m.args.map(() => BOX))
           .map((v) => val_box(sc, v)))], BOX);
@@ -2433,7 +2410,7 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
         return emit_body(sc, Bend.Let(["r"], [0], [Bend.Ann(x, ty!)],
           (xs) => xs[0]), ty, args, dst);
       }
-      const cargs = emit_args(sc, ck, true).flatMap((v) => v.ws);
+      const cargs = val_words(emit_args(sc, ck, true));
       spare_flush(sc);
       emit_jump(sc, cargs, ck.k, ck.b);
     }
@@ -2451,9 +2428,8 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
     sc.seg.fork = true;
     const pl = { ...sc, uses: new Map(sc.uses) };
     block(pl, "if (!seq) {", () => {
-      const margs = calls.map((c, j) => emit_args({ ...pl,
-        rest: [...x.v.filter((_, i) => i !== j), o.b] }, c, false, true)
-        .flatMap((v) => v.ws));
+      const margs = calls.map((c, j) => val_words(emit_args({ ...pl,
+        rest: [...x.v.filter((_, i) => i !== j), o.b] }, c, false, true)));
       hold = new Map([...pl.uses].filter(([p, b]) =>
         val_owned(b.val).length > 0 || rest_use([o.b], p) > 0));
       const caps = [...hold.values()].flatMap((b) => b.val.ws);
@@ -2474,8 +2450,7 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
   const pos = new Map<Of<"Var">, number>();
   let depth = 0;
   calls.forEach((c, i) => {
-    const cargs = emit_args({ ...sc, rest: [chain[i]] }, c)
-      .flatMap((v) => v.ws);
+    const cargs = val_words(emit_args({ ...sc, rest: [chain[i]] }, c));
     const kn = seg_name("k");
     spare_flush(sc);
     const ws = [...sc.uses].filter(([p]) => !i || p === o.ps[i - 1])
@@ -2640,9 +2615,6 @@ function emit_chain(sc: Scope, arms: [string, () => void][]): void {
     sc.seg.tab++;
     body();
     sc.seg.tab--;
-    if (FL.js) {
-      return;
-    }
     return ls.slice(n).join("\n")
       .match(/^ *u64 \w+ = (heap_alloc\(e, \d+\));(?![^]*(heap_alloc|\{))/)?.[1];
   }));
@@ -2863,9 +2835,6 @@ function js_call(sc: Scope, k: Name, args: HTerm[], tail = false): string {
   if (intr) {
     return tpl(intr.JS!, exprs.map((e, i) => op_bare(args[i]) ? e
       : emit_hold(sc, [e], "x")[0]));
-  }
-  if (!fun_runs(tld)) {
-    die("a live call into the law " + Bend.name_key(k));
   }
   const f = name_id("$", k);
   if (def_foreign(tld) && exprs.length === fun_of(k).lays.length - 1) {
@@ -3108,8 +3077,9 @@ export function js_lib(book: Bend.Book, mod = false): string {
   });
   file_book(outs ?? ["main"]);
   for (const [k, def] of done_defs(fun_runs)) {
-    unit_emit(unit_new(k, () => js_def(k, def)));
+    unit_new(k, () => js_def(k, def));
   }
+  FL.units.forEach(unit_emit);
   const effs = [...FL.effs.values()]
     .map(([m, src]) => `(() => {\n${c_ids(src, m)}\n})();\n\n`).join("");
   const lib = outs === null ? "" : `export default {\n${outs.map((k) => {
