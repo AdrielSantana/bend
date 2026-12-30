@@ -137,8 +137,8 @@ const MATH: Record<string, string> = { sqrt: "sqrt", exp: "exp", log: "log",
   pow: "pow_", atan2: "atan2_", fmod: "fmod_" };
 
 // The runtime's functions HELPERS holds, by how each argument is passed: not
-// at all (-), the lane (e), a low word (l), a whole value (v), a pointer's index (p); low
-// when a 64-bit one is given by its low word.
+// at all (-), the lane (e), a low word (l), a whole value (v), a pointer's
+// index (p); low when a 64-bit one is given by its low word.
 const HAND: Record<string, { as: string; low?: boolean }> = {
   err_post: { as: "-l" }, heap_alloc: { as: "el", low: true },
   heap_free: { as: "ell" }, term_triv: { as: "v" },
@@ -239,16 +239,17 @@ function ast_of(c: string, dir: string, cc: string): N {
   const run = (args: string[]): string => {
     const r = child.spawnSync(cc, ["-x", "c", "-std=gnu2x", ...args],
       { encoding: "utf8", maxBuffer: 2 ** 31 });
-    return r.status === 0 ? r.stdout
-      : die(cc + " failed on the device C:\n" + (r.stderr ?? "").slice(0, 4000));
+    return r.status === 0 ? r.stdout : die(cc + " failed on the device C:\n"
+      + (r.stderr ?? "").slice(0, 4000));
   };
   fs.writeFileSync(at("dev.c"), lane_c(c));
   // a definition is a line that opens it to the one where its braces close
-  const parts: string[] = [];
+  const parts = [""];
   let depth = 0;
   for (const l of run(["-E", "-P", "-D__CUDACC_RTC__", "-D__device__=",
     "-DCUBE_LOG=7", at("dev.c")]).split("\n")) {
-    if (depth > 0 || /^(static|extern)[^;{]*$/.test(parts[parts.length - 1] ?? "")) {
+    if (depth > 0 || /^(static|extern)[^;{]*$/.test(parts[parts.length
+      - 1])) {
       parts[parts.length - 1] += l + "\n";
     } else {
       parts.push(l + "\n");
@@ -544,8 +545,8 @@ function hold(f: Fn, v: Val): Val {
       : p.pk === "arr" ? { ...v, p: { ...p, off: keep(p.off, U32, false) } }
       : v;
   }
-  return v.t.k === "env" ? v : v.n ? low_val(keep(v.x!, U32, true)) : { ...v, x: undefined,
-    s: keep(v.s, v.t, false) };
+  return v.t.k === "env" ? v : v.n ? low_val(keep(v.x!, U32, true))
+    : { ...v, x: undefined, s: keep(v.s, v.t, false) };
 }
 
 // Val
@@ -577,7 +578,8 @@ function cond(v: Val): string {
   }
   const k = t.k === "int" ? lit_val(v) : null;
   return k !== null ? String(k !== 0n) : wide(t) ? v.n ? `(${v.x} != 0u)`
-    : `any(${v.s} != vec2<u32>())` : t.k === "f32" ? `(${v.s} != 0.0)` : `(${v.s} != 0${int_sfx(t)})`;
+    : `any(${v.s} != vec2<u32>())` : t.k === "f32" ? `(${v.s} != 0.0)`
+    : `(${v.s} != 0${int_sfx(t)})`;
 }
 
 function not(c: string): string {
@@ -689,7 +691,8 @@ function place(f: Fn, n: N): Place {
       const i = ex(f, xs[1]);
       const j = Number(lit_val(i));
       return l !== undefined && l.id === f.spin ? { lk: "out", j, t }
-        : l?.out !== undefined ? slot(l, j, t) : elem(ex(f, xs[0]).p ?? die("a subscript of a non-pointer"), i, t, vol);
+        : l?.out !== undefined ? slot(l, j, t) : elem(ex(f, xs[0]).p
+        ?? die("a subscript of a non-pointer"), i, t, vol);
     }
     case "UnaryOperator":
       return elem((n.opcode === "*" ? ex(f, xs[0]).p : undefined)
@@ -1035,10 +1038,11 @@ function arith(op: string, l: Val, r: Val, t: Ty): Val {
   }
   const k = shift ? null : lit_val(b);
   if (t.k === "int" && !t.s && (op === "/" || op === "%")) {
-    return k === null || k === 0n ? { s: `${op === "/" ? "u32_div"
-      : "u32_rem"}(${val(a)}, ${val(b)})`, t } : (k & (k - 1n)) !== 0n
-      ? { s: `(${val(a)} ${op} ${k}u)`, t } : { s: op === "/" ? `(${val(a)} >> ${
-        k.toString(2).length - 1}u)` : `(${val(a)} & ${k - 1n}u)`, t };
+    const s = k === null || k === 0n ? `${op === "/" ? "u32_div" : "u32_rem"}(${
+      val(a)}, ${val(b)})` : (k & (k - 1n)) !== 0n ? `(${val(a)} ${op} ${k}u)`
+      : op === "/" ? `(${val(a)} >> ${k.toString(2).length - 1}u)`
+      : `(${val(a)} & ${k - 1n}u)`;
+    return { s, t };
   }
   return { s: `(${t.k === "f32" ? live([a, b]).join(` ${op} `)
     : `${val(a)} ${op} ${shift ? low(b) : val(b)}`})`, t };
@@ -1191,8 +1195,9 @@ function bare(u: Unit, n: N): N {
       ? bare(u, n.inner![0]) : n;
 }
 
-// c ? a : b, where the runtime asks an array's place, held, or read from a
-// term that turns out to be no node: the term's low word. Else a select when both sides are light, else an if.
+// c ? a : b. Where the runtime asks for an array's place, held or read, of a
+// term that is no node here: the term's low word. Else a select when both
+// sides are light, else an if.
 function ex_sel(f: Fn, n: N, t: Ty): Val {
   const [c, a, b] = n.inner!;
   const [is, no] = [bare(f.u, c), bare(f.u, b)];
@@ -1336,8 +1341,8 @@ function ex_call(f: Fn, n: N, t: Ty): Val {
     const { as, low: l } = HAND[name];
     f.env ||= as[0] === "e";
     return given(`${name}(${vs.flatMap((v, i) => as[i] === "-" ? []
-      : as[i] === "e" ? ["e"] : as[i] === "p" ? [at(v)] : as[i] === "l" ? [low(v)] : [val(v)])
-      .join(", ")})`, l);
+      : [as[i] === "e" ? "e" : as[i] === "p" ? at(v) : as[i] === "l" ? low(v)
+        : val(v)]).join(", ")})`, l);
   }
   if (name.startsWith("atomic")) {
     return given(`${name}(&M[${at(vs[0])}], ${val(vs[1])})`);
@@ -1925,7 +1930,8 @@ fn bank_at(c: u32, s: u32) -> u32 {
   if (c < 8u) {
     return at + (2u * c + s) * half;
   }
-  return at + 16u * half + 2u * (cap - (cap >> (c - 8u))) + s * (cap >> (c - 7u));
+  return at + 16u * half + 2u * (cap - (cap >> (c - 8u)))
+    + s * (cap >> (c - 7u));
 }
 
 fn bank_push(c: u32, h: u32) {
@@ -2268,7 +2274,8 @@ fn plan() {
     sides |= select(0u, 1u, atomicLoad(&M[b + 1u]) > atomicLoad(&M[b])) << c;
   }
   atomicStore(&M[SIDES], sides);
-  atomicStore(&M[WIDE], select(0u, 1u, n >= ${GROUP}u || atomicLoad(&M[HELD]) == n));
+  atomicStore(&M[WIDE], select(0u, 1u, n >= ${GROUP}u
+    || atomicLoad(&M[HELD]) == n));
   atomicStore(&M[HELD], 0u);
   atomicStore(&M[QUEUED], 0u);
   atomicStore(&M[TASKS], n);
@@ -2308,7 +2315,8 @@ fn lpush(q: u32, t: vec2<u32>) {
   }
 }
 
-fn one(e: vec2<u32>, t: vec2<u32>, seq: u32, home: u32, grow: bool, narrow: bool, q: u32) {
+fn one(e: vec2<u32>, t: vec2<u32>, seq: u32, home: u32, grow: bool,
+  narrow: bool, q: u32) {
   c_work_loop(e, STAK + 2u * e.x, vec2<u32>(t.x, t.y & 0x7FFFFFFFu), seq);
   let r = ld_S(2u * e.x + 17u * LANES);
   if (all(r == vec2<u32>())) {
@@ -2438,8 +2446,8 @@ export function lane(c: string, dir: string, cc: string): Lane {
   fun_of(u, "work_loop", [env, val(VOID, { pk: "own", ix: "sp" }), val(U64),
     val(U32)]);
   fun_of(u, "term_drop", [env, val(U64)]);
-  const own = KERNELS(tab_of(u, "FID_T")) + HELPERS(/\ba32_\w+\(blk_ptr\(/
-    .test(c));
+  const atomics = /\ba32_\w+\(blk_ptr\(/.test(c);
+  const own = KERNELS(tab_of(u, "FID_T")) + HELPERS(atomics);
   const fns = new Map([...u.done.values()].map((g) => [g.name, g.text]));
   const live = new Set<string>();
   const reach = (s: string): void => (s.match(/\bc_\w+(?=\()/g) ?? [])
@@ -2450,14 +2458,12 @@ export function lane(c: string, dir: string, cc: string): Lane {
       }
     });
   reach(own.replace(/fn c_\w+/g, ""));
-  const text = `@group(0) @binding(0) var<storage, read_write> M: array<atomic<u32>>;
-@group(0) @binding(1) var<storage, read> TAB: array<u32, ${u.tab.length}>;
-@group(0) @binding(2) var<storage, read_write> P: array<u32>;
-@group(0) @binding(3) var<storage, read_write> S: array<u32>;
-${Object.entries(at).map(([k, v]) => `const ${k} = ${v}u;`).join("\n")}
+  const text = `${["read_write> M: array<atomic<u32>>",
+    `read> TAB: array<u32, ${u.tab.length}>`, "read_write> P: array<u32>",
+    "read_write> S: array<u32>"].map((b, i) =>
+    `@group(0) @binding(${i}) var<storage, ${b};\n`).join("")}${Object.entries(at).map(([k, v]) => `const ${k} = ${v}u;`).join("\n")}
 ${own}${[...live].map((f) => fns.get(f)).join("\n")}`;
   return { text, tab: u.tab, layout: { ...at, S: at.STAK, ROW, QCAP,
     PAGE: 2 * PAGE, BANK_PAGE: 10, BANK_END: 16, resw: num("WL_RESW"),
-    atomics: /word\(i: u32\) -> u32 \{\n  return atomic/.test(own),
-    kernels: [["plan", 1], ["waves", LANES / GROUP]], errors: ERRORS } };
+    atomics, kernels: [["plan", 1], ["waves", LANES / GROUP]], errors: ERRORS } };
 }
