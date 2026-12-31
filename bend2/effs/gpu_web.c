@@ -26,16 +26,22 @@
 typedef struct { u32 at, len; void* mem; u32 in; } GpuRun;
 typedef struct { GpuRun* run; u32 n, cap; } GpuRuns;
 
-// A term that goes up and the device's word for it, a shared cell's or not;
-// whether the program keeps it.
-typedef struct { Term t; u32 to; bool cell, lent; } GpuJob;
+// Whose a word is that goes up. A bang only reads what is lent to it, and all
+// under it; what it owns its lanes free or give back; and of what the program
+// has too it gets a copy, whose words an Image that stays may come to hold.
+typedef enum { GPU_LENT, GPU_COPY, GPU_OWN } GpuWhose;
+
+// A term that goes up and the device's word for it, a shared cell's or not.
+typedef struct { Term t; u32 to; bool cell; GpuWhose of; } GpuJob;
 
 // A term that comes home and its word here, a shared cell's with RFC_BIT.
 typedef struct { Term t; u64 to; } GpuGet;
 
 // A shared cell that went up: its place and word here, and there; whether the
-// bang owns it, and whether ours stands for it when it comes back.
-typedef struct { u64 at, was, there; u32 to; bool mine, same; } GpuCell;
+// bang owns it, and whether ours stands for it when it comes back; and the
+// array of nodes it holds, if the program has it too.
+typedef struct { u64 at, was, there; u32 to; bool mine, same; Term arr; }
+  GpuCell;
 
 // An array of both sides: its blocks, its class, how many pages the next look
 // at an old word brings, and whether a bang hands back the block it owned.
@@ -83,10 +89,11 @@ static u64 gpu_ahead;
 // and the u32 word of M where the lanes' marks begin.
 static struct { u32 base, pages, arr, mark; } gpu_heap;
 
-// Places in it: the end of the lanes' part, the last bang's own from low to
-// high, where the next one's ends, where that was when the heap started anew,
-// and the lowest twin.
-static u64 gpu_used, gpu_low, gpu_high, gpu_floor, gpu_base, gpu_last;
+// Places in it: the end of the lanes' part, and where that was after the first
+// bang; the last bang's own from low to high, where the next one's ends, where
+// that was when the heap started anew, and the lowest twin.
+static u64 gpu_used, gpu_first;
+static u64 gpu_low, gpu_high, gpu_floor, gpu_base, gpu_last;
 
 // Whether it starts anew with the next bang.
 static bool gpu_anew;
@@ -103,10 +110,10 @@ static u32    gpu_twins;
 static bool   gpu_olds;
 
 // The blocks laid for a bang to own, those of them that came back, whether it
-// has an Image's node or cell that it does not own, or one that the program
-// holds from then on; and whether its Images stay.
+// has a copy of an Image's node or cell, or a cell that the program holds from
+// then on; and whether its Images stay.
 static u32  gpu_given, gpu_seen;
-static bool gpu_lent, gpu_pin, gpu_stay;
+static bool gpu_copy, gpu_pin, gpu_stay;
 
 #define gpu_page(at) (((at) - gpu_heap.base) >> PAGE_BITS)
 #define gpu_word(p)  (gpu_heap.base + ((u64)(p) << PAGE_BITS))
@@ -366,21 +373,21 @@ static void gpu_start(void) {
   }
   gpu_low   = gpu_high = gpu_floor;
   gpu_spots = gpu_given = 0;
-  gpu_lent  = gpu_pin = false;
+  gpu_copy  = gpu_pin = false;
 }
 
 // Room for a node that goes up, all of its class's block, since a lane may
 // make another node of it.
-static u64 gpu_node(Env e, u64 len, bool lent) {
+static u64 gpu_node(Env e, u64 len, GpuWhose of) {
   u32 cls = cls_fit(len);
   u64 l   = gpu_room(e, 1ull << cls);
   gpu_send(&gpu_out, l * 2, 2 << cls, gpu_far + l, 0);
-  gpu_given += !lent;
+  gpu_given += of == GPU_OWN;
   return l;
 }
 
 // Room for a shared cell, beside the last one.
-static u64 gpu_spot(Env e, bool lent) {
+static u64 gpu_spot(Env e, bool mine) {
   if (gpu_spots == 0) {
     gpu_spots   = 64;
     gpu_spot_at = gpu_room(e, 64) + 64;
@@ -388,68 +395,71 @@ static u64 gpu_spot(Env e, bool lent) {
   gpu_spots   -= 1;
   gpu_spot_at -= 1;
   gpu_send(&gpu_out, gpu_spot_at * 2, 2, gpu_far + gpu_spot_at, 0);
-  gpu_given += !lent;
+  gpu_given += mine;
   return gpu_spot_at;
 }
 
 // The term at `from` goes to the device's word `to`, now if it is a word. An
 // Image the device has changes hands: the program's drop finds none.
-static void gpu_lay(Term* from, u32 to, bool lent) {
+static void gpu_lay(Term* from, u32 to, GpuWhose of) {
   Term t = *from;
   if (gpu_away(t)) {
-    gpu_far[to] = lent ? *gpu_there(t) : gpu_lose(t);
-    *from       = lent ? t : 0;
+    gpu_far[to] = of == GPU_OWN ? gpu_lose(t) : *gpu_there(t);
+    *from       = of == GPU_OWN ? 0 : t;
   } else if (gpu_bare(t, HEAP_OFF)) {
     gpu_far[to] = t;
   } else {
-    GPU_ADD(gpu_job, t, to, false, lent);
+    GPU_ADD(gpu_job, t, to, false, of);
   }
 }
 
 // A shared cell goes over once, and its copy counts the references that came,
-// and one more if the program has others: no lane is then its last owner. If
-// the device has the Image it holds, the cell there goes instead, counted; an
-// Image with none gets one there, which the program holds from now on.
-static Term gpu_share(Env e, Term t, bool lent) {
+// but for lent ones, and one more if the program has others: no lane is then
+// its last owner. For an Image that the device has its own cell goes, counted
+// too, or a new one, which the program holds from then on if it has others; but
+// for a lent one its term there does. An array of nodes that the program has too
+// is the bang's until it comes home.
+static Term gpu_share(Env e, Term t, GpuWhose of) {
   u64  at   = term_loc(t);
   u64  was  = CORPUS[at];
-  bool mine = !lent && (was & RFC_CNT) == 1;
+  bool mine = of == GPU_OWN && (was & RFC_CNT) == 1;
   Term in   = gpu_term(t & ~RFC_BIT, was >> 24);
-  bool away = gpu_away(in);
+  Term arr  = term_tag(in) == TAG_ARR && !mine && of != GPU_LENT ? in : 0;
+  Term far  = gpu_away(in) ? *gpu_there(in) : 0;
   if ((was & RFC_CNT) == 0) {
-    gpu_far[was >> 24] += 1;
+    gpu_far[was >> 24] += of != GPU_LENT;
     return gpu_term(t, was >> 24);
   }
-  if (away && mine) {
-    CORPUS[at] = 1;
-    return gpu_lose(in);
+  if (far != 0 && mine) {
+    gpu_lose(in);
+    CORPUS[at] = was = 1;
   }
-  if (away && term_rfc(*gpu_there(in))) {
-    if (!lent) {
-      GPU_ADD(gpu_drop, term_pak(0, term_loc(*gpu_there(in))));
-    }
-    return *gpu_there(in);
+  if (term_rfc(far) && !mine && of != GPU_LENT) {
+    GPU_ADD(gpu_drop, term_pak(0, term_loc(far)));
   }
-  u64 l      = gpu_spot(e, !mine);
-  gpu_far[l] = mine ? 1 : 2;
+  if (term_rfc(far) || (far != 0 && of == GPU_LENT)) {
+    return far;
+  }
+  u64 l      = gpu_spot(e, mine);
+  gpu_far[l] = !mine + (of != GPU_LENT) + (term_loc(far) << 24);
   CORPUS[at] = l << 24;
-  gpu_lent  |= !mine && gpu_pic(in);
-  if (away) {
-    Term* there = gpu_there(in);
-    gpu_far[l] += term_loc(*there) << 24;
-    *there      = RFC_BIT | gpu_term(*there, l);
-    gpu_pin     = true;
-  } else {
-    GPU_ADD(gpu_job, in, l, true, !mine);
+  gpu_copy  |= !mine && of != GPU_LENT && gpu_pic(in);
+  if (far == 0) {
+    GPU_ADD(gpu_job, in, l, true, mine || arr != 0 ? GPU_OWN
+      : of == GPU_LENT ? GPU_LENT : GPU_COPY);
+  } else if (!mine) {
+    *gpu_there(in) = gpu_term(t, l);
+    gpu_pin        = true;
   }
-  GPU_ADD(gpu_cells, at, was, 0, l, mine, !mine || term_tag(in) != TAG_ARR);
+  GPU_ADD(gpu_cells, at, was, 0, l, mine, !mine || term_tag(in) != TAG_ARR,
+    arr);
   return gpu_term(t, l);
 }
 
 // A small array goes whole; to a twin, the words the program stored since.
 // The lanes may store in one that the program has a handle of too, by an
 // Array.fork: it is in a shared cell, and a small one comes home to its block.
-static u64 gpu_array(Env e, Term t, bool lent, bool cell) {
+static u64 gpu_array(Env e, Term t, GpuWhose of, bool cell) {
   u64 loc = term_loc(t);
   u32 cls = blk_span(t);
   if (cls < TWIN_CLS) {
@@ -458,7 +468,7 @@ static u64 gpu_array(Env e, Term t, bool lent, bool cell) {
     if (cell) {
       gpu_send(&gpu_in, l * 2, 2 << cls, CORPUS + loc, gpu_heap.arr);
     }
-    gpu_given += !lent;
+    gpu_given += of == GPU_OWN;
     return l;
   }
   Twin* w = gpu_of(loc);
@@ -476,7 +486,7 @@ static u64 gpu_array(Env e, Term t, bool lent, bool cell) {
   }
   u32 at = gpu_heap.mark + (w->at >> 9);
   gpu_send(&gpu_told, at, 1 << (cls - 9), (u32*)gpu_far + at, 1);
-  gpu_given += !lent && w->at < gpu_high;
+  gpu_given += of == GPU_OWN && w->at < gpu_high;
   return w->at;
 }
 
@@ -488,16 +498,16 @@ static void gpu_up(Env e) {
     GpuJob j = gpu_job[--gpu_job_n];
     Term   t;
     if (term_rfc(j.t)) {
-      t = gpu_share(e, j.t, j.lent);
+      t = gpu_share(e, j.t, j.of);
     } else if (gpu_buf(j.t)) {
-      t = gpu_term(j.t, gpu_array(e, j.t, j.lent, j.cell));
+      t = gpu_term(j.t, gpu_array(e, j.t, j.of, j.cell));
     } else {
       u64 len = gpu_len(j.t);
-      t       = gpu_term(j.t, gpu_node(e, len, j.lent));
+      t       = gpu_term(j.t, gpu_node(e, len, j.of));
       for (u64 i = 0; i < len; i += 1) {
-        gpu_lay(CORPUS + term_loc(j.t) + i, term_loc(t) + i, j.lent);
+        gpu_lay(CORPUS + term_loc(j.t) + i, term_loc(t) + i, j.of);
       }
-      gpu_lent |= j.lent && gpu_pic(j.t);
+      gpu_copy |= j.of == GPU_COPY && gpu_pic(j.t);
     }
     gpu_far[j.to] = j.cell ? gpu_far[j.to] + (term_loc(t) << 24) : t;
   }
@@ -713,9 +723,10 @@ static void gpu_aged(void) {
   }
 }
 
-// The root's words come home. An Image that stays may hold a node that this
-// side laid, unless the bang owned all of those and each is gone or back: then
-// no other bang lays anything there while an Image is held.
+// The root's words come home, and the arrays of nodes that both sides have. An
+// Image that stays may hold a node that this side laid, unless the bang owned
+// all of those and each is gone or back: then no other bang lays anything there
+// while an Image is held.
 static void gpu_root(Env e, u32 n, u32 gone) {
   u32 held = gpu_held;
   memset(gpu_here, 0, gpu_heap.pages);
@@ -725,15 +736,24 @@ static void gpu_root(Env e, u32 n, u32 gone) {
   for (u32 i = 0; i < n; i += 1) {
     gpu_ask(gpu_far[H_ROOT_WORD + i], H_ROOT_WORD + i);
   }
+  for (u32 i = 0; i < gpu_cells_n; i += 1) {
+    GpuCell* c = gpu_cells + i;
+    if (c->arr != 0) {
+      CORPUS[c->at] &= RFC_CNT;
+      GPU_ADD(gpu_get, gpu_term(c->arr, c->there >> 24), RFC_BIT | c->at);
+    }
+  }
   gpu_down(e);
-  if (gpu_held != held && (gpu_lent || gone + gpu_seen != gpu_given)) {
+  for (u32 i = 0; i < gpu_cells_n; i += 1) {
+    term_sink(e, gpu_cells[i].arr);
+  }
+  if (gpu_held != held && (gpu_copy || gone + gpu_seen != gpu_given)) {
     gpu_floor = gpu_low;
   }
 }
 
 // The Images that the program holds come home and go up again, to a heap that
-// starts anew: what the bangs left in this side's part of it, or the drops to
-// come, had grown too much.
+// starts anew.
 static void gpu_again(Env e) {
   u32 n       = gpu_pics_n;
   u64 l       = heap_alloc(e, cls_fit(n));
@@ -747,7 +767,7 @@ static void gpu_again(Env e) {
   gpu_start();
   u64 to = gpu_room(e, n);
   for (u32 i = 0; i < n; i += 1) {
-    gpu_lay(e.mem + l + i, to + i, false);
+    gpu_lay(e.mem + l + i, to + i, GPU_OWN);
   }
   gpu_up(e);
   for (u32 i = 0; i < n; i += 1) {
@@ -758,9 +778,22 @@ static void gpu_again(Env e) {
   gpu_floor = gpu_base = gpu_low;
 }
 
+// Is it time for that: the drops to come, or what the bangs left in this side's
+// part of the heap, are too much; or the lanes' part is near its end and grew
+// that far since its first bang, by what copies hold and by what lanes freed,
+// which each keeps for itself.
+static bool gpu_full(void) {
+  u64 part = (gpu_floor - gpu_heap.base) / 4;
+  return gpu_drop_n > GPU_DROPS
+    || gpu_base - gpu_floor > gpu_heap.pages * PAGE_LEN / 4
+    || (gpu_used > gpu_heap.base + part * 3 && gpu_used > gpu_first + part);
+}
+
 // The bang cube_run hands over, its task alone on ring 0. Until the shader is
-// there the cores run it. Else what it takes goes up and the program waits;
-// then what it gives comes home, and the program lets go of what it owned.
+// there the cores run it. Else what it takes goes up, and what it owns before
+// what is lent (the last job is the first done), since a cell that is lent has
+// no references counted under it. The program waits; then what the bang gives
+// comes home, and the program lets go of what the bang owned.
 static void gpu_pass(u64* H) {
   H[H_FRONT] = 0;
   if (!gpu_ready()) {
@@ -788,9 +821,12 @@ static void gpu_pass(u64* H) {
     }
   }
   gpu_start();
-  u64 l = gpu_node(e, ar + 2, false);
-  for (u32 i = 0; i < ar; i += 1) {
-    gpu_lay(H + a + i, l + i, BANG_LENT(fid, i));
+  u64 l = gpu_node(e, ar + 2, GPU_OWN);
+  for (u32 j = 0; j < 2 * ar; j += 1) {
+    u32 i = j % ar;
+    if (BANG_LENT(fid, i) == (j < ar)) {
+      gpu_lay(H + a + i, l + i, j < ar ? GPU_LENT : GPU_OWN);
+    }
   }
   gpu_far[l + ar]     = TERM_HOLE;
   gpu_far[l + ar + 1] = 0;
@@ -809,9 +845,10 @@ static void gpu_pass(u64* H) {
   if (ec != 0) {
     err_post(H, ec);
   }
-  gpu_anew    = false;
   gpu_drop_n -= n;
   gpu_used    = gpu_word((u32)gpu_far[H_BUMP]);
+  gpu_first   = gpu_anew ? gpu_used : gpu_first;
+  gpu_anew    = false;
   gpu_aged();
   gpu_root(e, done - 1, gone);
   if (gpu_made.n != 0) {
@@ -824,8 +861,7 @@ static void gpu_pass(u64* H) {
     }
   }
   heap_free(e, cls_fit(ar + 2), a);
-  if (gpu_held != 0 && (gpu_drop_n > GPU_DROPS
-    || gpu_base - gpu_floor > gpu_heap.pages * PAGE_LEN / 4)) {
+  if (gpu_held != 0 && gpu_full()) {
     gpu_again(e);
   }
   a32_store_rel(a32_at(H, H_ROOT_DONE), done);
@@ -865,7 +901,7 @@ static bool gpu_draw(Env e, Term t, u32 w, u32 h, bool opaque) {
   if (gpu_held == 0 || !gpu_partly(t)) {
     return false;
   }
-  gpu_lay(&t, H_ROOT_WORD, true);
+  gpu_lay(&t, H_ROOT_WORD, GPU_LENT);
   if (gpu_job_n != 0) {
     gpu_start();
     gpu_up(e);
