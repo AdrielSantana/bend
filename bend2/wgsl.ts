@@ -2542,7 +2542,7 @@ fn waves(@builtin(workgroup_id) w: vec3<u32>,
         break;
       }
       let t = ld_S(queue(atomicLoad(&M[SIDE]), j));
-      if (i >= ${CAP}u || (narrow && waits(t))) {
+      if (i >= ${CAP}u) {
         gpush(t);
         continue;
       }
