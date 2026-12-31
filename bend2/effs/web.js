@@ -280,10 +280,11 @@ export function run({ canvas, args = [], threads, files = {}, save, signal,
     worker.onerror = (ev) => end(fail, new Error(ev.message));
     const stop = () => end(fail, signal.reason);
     signal?.aborted ? stop() : signal?.addEventListener("abort", stop);
-    worker.postMessage({ args, files, gpu,
+    worker.postMessage({ args, files, gpu, warm: warming !== null,
       canvas: canvas?.getContext("2d") != null,
       threads: Math.max(1, Math.min(threads ?? navigator.hardwareConcurrency,
         32)) });
+    warming?.then(() => worker.postMessage("warm"));
   });
 }
 
@@ -298,7 +299,7 @@ function worker() {
   const evs  = [];
   const due  = [];
   let mod, through, open = false, grabs = false, back = 0;
-  let shown = Promise.resolve();
+  let shown = Promise.resolve(), warm;
 
   // a turn of the event loop: what was sent here until now has come
   const turn = () => new Promise((r) => {
@@ -359,11 +360,16 @@ function worker() {
     if (data === "shown") {
       return due.shift()();
     }
+    if (data === "warm") {
+      return warm();
+    }
     if (data instanceof Uint32Array) {
       return evs.push(data);
     }
     const threads = crossOriginIsolated ? data.threads : 1;
     open = !data.canvas;
+    const warmed = new Promise((r) => warm = r);
+    data.warm || warm();
     await bend({
       page, threads, thisProgram: import.meta.url,
       arguments: ["+RTS", "--threads", String(threads), "-RTS", ...data.args],
@@ -374,7 +380,7 @@ function worker() {
       onExit: (code) => post("exit", code),
       preRun: [(m) => {
         mod = m;
-        m.gpu = gpu_lane({ mod, any: data.gpu === "any", turn, draws: data.canvas,
+        m.gpu = gpu_lane({ mod, any: data.gpu === "any", turn, draws: data.canvas, warmed,
           tell: (text) => post("device", text) });
         for (const [name, held] of Object.entries(data.files)) {
           m.FS.mkdirTree("/" + name.replace(/[^/]*$/, ""));

@@ -90,7 +90,7 @@ const PAGE = `<!doctype html><meta charset="utf-8"><title>page</title>
 <style>body { margin: 20px }</style><input id="other"><br><canvas id="c"></canvas>
 <script>
 let lines = [], code = null, stop = null, where = "", dispatched = 0, drawn = 0;
-async function go(name, options) {
+async function go(name, { early, ...options } = {}) {
   const own = lines = [];
   const say = (text) => own.push(text.trimEnd());
   where = "";
@@ -99,7 +99,8 @@ async function go(name, options) {
   const at = new URL(encodeURIComponent(name) + ".wasm.js", location).href;
   new BroadcastChannel(at).onmessage = ({ data }) => data === "drawn" ? drawn++
     : dispatched++;
-  const { run } = await import(at);
+  const { run, warm } = await import(at);
+  early && void warm();
   return code = await run({ canvas: c, signal: stop.signal, print: say,
     error: say, device: (text) => where = text, ...options }).catch((e) => "rejected: " + e.message);
 }
@@ -710,8 +711,8 @@ async function device(): Promise<void> {
     check(what + ", said", where.test(at) || at, true);
     await tab.send("Page.close");
   };
-  const gpu = (size: string): string =>
-    `{ gpu: "any", args: ["60", "+RTS", "--gpu", "${size}", "-RTS"] }`;
+  const gpu = (size: string, more = ""): string =>
+    `{ gpu: "any", args: ["60", "+RTS", "--gpu", "${size}", "-RTS"], ${more} }`;
   const sum = /^3988446240$/;
   await Promise.all([
     ends("a software device", "rounds", "{}", sum,
@@ -721,6 +722,10 @@ async function device(): Promise<void> {
       /^on the cores: a heap of \d+ bytes is over the \d+ there is for it$/),
     ends("a shader the browser refuses", "no_shader", gpu("64MB"), sum,
       /^on the cores: /),
+    ends("a shader compiled before the run", "rounds",
+      gpu("64MB", "early: true"), sum, /^on goo/),
+    ends("one refused before the run", "no_shader", gpu("64MB", "early: true"),
+      sum, /^on the cores: /),
     ends("a device lost in mid-run", "lost", gpu("64MB"),
       /^exit rejected: a ! failed on the GPU: the GPU was lost: /, /^on goo/),
     ends("a fault of WebGPU's in mid-run", "invalid", gpu("64MB"),

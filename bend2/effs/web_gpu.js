@@ -49,11 +49,39 @@ fn one(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 }
 `;
 
+// What binds the kernels' buffers on a device, and what has them compiled.
+function gpu_kernels(dev) {
+  const types  = ["storage", "read-only-storage", "storage", "storage"];
+  const bind   = dev.createBindGroupLayout({ entries: types.map((type, binding) =>
+    ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })) });
+  const layout = dev.createPipelineLayout({ bindGroupLayouts: [bind] });
+  const module = dev.createShaderModule({ code: GPU.text });
+  return { bind, make: () => Promise.all(GPU.layout.kernels.map(
+    async ([entryPoint, n]) => [await dev.createComputePipelineAsync({ layout,
+      compute: { module, entryPoint } }), n])) };
+}
+
+const gpu_adapter = () => navigator.gpu?.requestAdapter({
+  powerPreference: "high-performance" });
+
+// Has the browser compile the shader before a program runs. It keeps what it
+// made, so a run's own device waits for this and then has it at once: asked
+// for twice it would be compiled twice. Nothing is wrong if it cannot be.
+let warming = null;
+
+export function warm() {
+  return warming ??= (async () => {
+    const dev = GPU && await (await gpu_adapter())?.requestDevice();
+    await (dev && gpu_kernels(dev).make());
+    dev?.destroy();
+  })().catch(() => {});
+}
+
 // any takes a software device too, and has the first `!` wait for the shader;
 // tell is told where the `!`s run; turn gives the event loop a turn, in which
-// a shader that is ready is heard of. mod is the program's module, and draws
-// whether it has a canvas.
-function gpu_lane({ mod, any, tell, turn, draws }) {
+// a shader that is ready is heard of. mod is the program's module, draws
+// whether it has a canvas, and warmed ends when the page's warm() has.
+function gpu_lane({ mod, any, tell, turn, draws, warmed }) {
   const L      = GPU?.layout;
   const rounds = new Map();
   let state = 0, bad = null, count = 0, pages = 0, late = false, opened;
@@ -63,8 +91,7 @@ function gpu_lane({ mod, any, tell, turn, draws }) {
   // which is not waited for: `opened` ends with it.
   async function start(kb, stat, at, len, heap) {
     const since = performance.now();
-    const ad = await navigator.gpu?.requestAdapter({
-      powerPreference: "high-performance" });
+    const ad = await gpu_adapter();
     if (!L || !ad) {
       throw Error(L ? "the browser lends no GPU"
         : "the module holds no GPU program");
@@ -94,21 +121,14 @@ function gpu_lane({ mod, any, tell, turn, draws }) {
     S       = buffer(L.S + (kb >> 10) * L.ROW);
     dev.queue.writeBuffer(T, 0, new Uint32Array(GPU.tab));
     dev.queue.writeBuffer(P, 8 * at, mod.HEAPU32, stat / 4, 2 * len);
-    const types = ["storage", "read-only-storage", "storage", "storage"];
-    const bind  = dev.createBindGroupLayout({ entries: types.map((type, binding) =>
-      ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })) });
+    const { bind, make } = gpu_kernels(dev);
     group = dev.createBindGroup({ layout: bind, entries: [M, T, P, S]
       .map((buffer, binding) => ({ binding, resource: { buffer } })) });
-    const layout = dev.createPipelineLayout({ bindGroupLayouts: [bind] });
-    const module = dev.createShaderModule({ code: GPU.text });
-    opened = Promise.all([draws && easel(),
-      ...L.kernels.map(async ([entryPoint, n]) =>
-        [await dev.createComputePipelineAsync({ layout, compute: { module,
-          entryPoint } }), n])]).then((all) => {
+    opened = Promise.all([draws && easel(), warmed.then(make)]).then((all) => {
       if (bad) {
         throw Error(bad);
       }
-      [brush, ...kernels] = all;
+      [brush, kernels] = all;
       state   = 1;
       tell(`on ${name}, its shader compiled in ${
         ((performance.now() - since) / 1000).toFixed(1)} s`);

@@ -149,8 +149,10 @@ the program traps, or its `signal` aborts it. It takes:
 
 A `!` runs on the GPU through WebGPU. The browser compiles its shader for some
 seconds while the program runs, and until that is done the `!`s run on the
-cores; they stay there where the browser lends no GPU, a software one or not
-enough of it. The GPU has a heap of its own, 256 MiB, and `args` that hold
+cores. The module's `warm()` has it begin before `run`, while a menu is read,
+say, and on idle cores it takes half as long. The `!`s stay on the cores where
+the browser lends no GPU, a software one or not enough of it. The GPU has a
+heap of its own, 256 MiB, and `args` that hold
 `"+RTS", "--gpu", "512MB", "-RTS"` give it another size: a page has room for
 1 GiB beside ten threads, for 384 MiB beside 32. `"off"` keeps every `!` on the
 cores. What a `!` takes and gives is copied there and back, but for two things. Of
