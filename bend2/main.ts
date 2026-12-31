@@ -540,8 +540,8 @@ function cli_build(bin: string, file: string, relaxed: boolean): void {
 
 // cli_library builds the program as a page's module, <out>.wasm.js and its
 // <out>.wasm, with the emcc of $EMCC or PATH: the runtime as wasm32 with
-// effs/web.c and the effects' x_web.c; its `!`s as WGSL, which effs/gpu_web.c
-// and web_gpu.js run; and effs/web.js, whose run() a page calls. It builds
+// effs/web.c, page.c and the effects' x_web.c; its `!`s as WGSL, which
+// effs/gpu_web.c and web_gpu.js run; and effs/web.js, whose run() a page calls. It builds
 // under a fixed name, so no output name reaches emcc or the module, which
 // finds its .wasm by its own URL. Only musttail calls leave their frame: wasm
 // passes a struct, as Env, by a pointer into it. Loops go through SIMD;
@@ -558,9 +558,9 @@ function cli_library(book: Bend.Book, out: string): void {
     }
   }
   try {
-    const c = Comp.compile_book(book, ["web.c", "gpu_web.c"].map((f) =>
-      fs.readFileSync(path.join(effs, f), "utf8")).join("\n"));
-    fs.writeFileSync(at("bend.c"), c);
+    const eff = (f: string) => fs.readFileSync(path.join(effs, f), "utf8");
+    const c   = Comp.compile_book(book, eff("web.c") + "\n" + eff("gpu_web.c"));
+    fs.writeFileSync(at("bend.c"), Wgsl.page_c(c, eff("page.c")));
     fs.writeFileSync(at("gpu.js"), `const GPU = ${JSON.stringify(
       /^#define BANGS 0$/m.test(c) ? null : Wgsl.lane(c, dir, emcc))};\n`);
     const got = child.spawnSync(emcc, ["-std=gnu11", "-O3", "-pthread",

@@ -212,8 +212,7 @@ function lane_c(c: string): string {
     [/^#define err_seen\(H\).*$/m, "#define err_seen(H) 0"],
     [/^#define err_spun\(H, n\).*$/m, "#define err_spun(H, n) false"],
     [/^#define HEAP_OFF .*$/m, "#define HEAP_OFF ALC_OFF"],
-    [/^ {2}if \(sp \+ \(N\) > stk_end\) \{/m,
-      "  if (stk_full(sp + (N) * CUBE)) {"],
+    [ROOM, "  if (stk_full(sp + (N) * CUBE)) {"],
     ["static Term work_loop(Env e, DEV Term* sp, Term t, u32 seq) {",
       "static Term work_loop(Env e, Own* sp, Term t, u32 seq) {"],
     ["sp -= LANE_STEP; WL_DYN((u32)STK(0)); }", "WL_DYN(~0u); }"],
@@ -234,12 +233,34 @@ $&`],
       `    return term_loc(rfc_last(e, RFC_BIT
       | term_blk(false, cls_fit(n) + 1, term_loc(t))));`],
   ];
+  return edited(c.slice(0, cut("Work")) + c.slice(cut("Work"), cut("Monk"))
+    .replace(/\breturn (?!0;|WL_)([^;]+);/g, "{ lane_out(e, $1); return 0; }")
+    + c.slice(cut("Monk")), edits);
+}
+
+const ROOM = "  if (DEVICE && sp + (N) * CUBE >= e.mem + HEAP_OFF + CUBE) {";
+
+function edited(c: string, edits: [string | RegExp, string][]): string {
   return edits.reduce((s, [a, b]) => {
     const r = s.replace(a, b);
     return r === s ? die("the runtime changed at " + a) : r;
-  }, c.slice(0, cut("Work")) + c.slice(cut("Work"), cut("Monk")).replace(
-    /\breturn (?!0;|WL_)([^;]+);/g, "{ lane_out(e, $1); return 0; }")
-    + c.slice(cut("Monk")));
+  }, c);
+}
+
+// The host's C as a page runs it: a corpus and stacks that fit its 4 GiB, and
+// a stack's end that no guard page tells (page, which is effs/page.c).
+export function page_c(c: string, page: string): string {
+  const more = (at: string, add: string): [string, string] =>
+    [at, at.replace(/\$/g, "$$$$") + add];
+  return edited(c, [
+    [ROOM, "  if (sp + (N) > stk_end) {"],
+    ["  u64   len = 1ull << 31;\n", "  u64   len = 1ull << (io_stk ? 25 : 29);\n"],
+    more("  char* p   = pool_mmap(len + 16384 + alt);\n",
+      "  stk_end = (Term*)(p + len);\n"),
+    ["(!gpu ? 1ull << 33 :", "(!gpu ? 1ull << 31 :"],
+    ["#define gpu_pass(H)\n", ""],
+    ["// Heap\n// ====\n", page + "\n$&"],
+  ]);
 }
 
 // Its typed AST, of what the work loop reaches alone: clang writes some

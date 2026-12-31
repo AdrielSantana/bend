@@ -1114,12 +1114,11 @@ function arg_key(k: Name, i: number): string {
   return k + "~" + i;
 }
 
-function file_new(book: Bend.Book, js: boolean, web = "") {
+function file_new(book: Bend.Book, js: boolean) {
   PROBES.length = 1;
   return {
     book,
     js,
-    web,
     bangs: new Set<Name>(),
     sites: new Map<Name, number>(),
     srcs: new Map<Name, Set<Name> | null>(),
@@ -1373,7 +1372,7 @@ function seg_text(lines: string[], tab: number): string[] {
 
 function seg_ref(sc: Scope, fid: string): string {
   sc.seg.refs.add(fid);
-  return fid;
+  return fid.replace("!", "");
 }
 
 function seg_clo(sc: Scope, fid: string, words: string[]): string {
@@ -1412,6 +1411,7 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   tail = false): Val[] {
   const node = lay_node(k);
   const n = node.ks.length;
+  sc.seg.refs.add(k);
   if (lay_packed(node)) {
     return val_arm(val_new(node.ks.map(() => `term_loc(${t})`), node));
   }
@@ -1961,16 +1961,17 @@ function emit_task(sc: Scope, fid: string, rem: number, words: string[],
 
 function emit_jump(sc: Scope, args: string[], k: Name, bang = false): void {
   const fid = seg_fid(k);
+  const ref = (bang ? "!" : "") + fid;
   sc.seg.fork ||= bang;
   if (bang || sc.seg.def !== k) {
     block(sc, `if (${bang ? "!seq"
       : `!DEVICE && !seq && fid_nofk(${fid})`}) {`, () =>
       file_push(sc, `return term_tsk(${fid}, ${
-        emit_task(sc, fid, 0, args)});`));
+        emit_task(sc, ref, 0, args)});`));
   }
   file_push(sc, ...args.map((a, i) => `r${i} = ${a};`));
   if (sc.seg.def !== k) {
-    return file_push(sc, `WL_JMP(${seg_ref(sc, fid)});`);
+    return file_push(sc, `WL_JMP(${seg_ref(sc, ref)});`);
   }
   sc.seg.spin = true;
   file_push(sc, ...sc.seg.params.map((p, i) => `${p} = r${i};`),
@@ -2408,6 +2409,7 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
   if (fork) {
     spare_flush(sc);
     sc.seg.fork = true;
+    sc.seg.refs.add("fork");
     const pl = { ...sc, uses: new Map(sc.uses) };
     block(pl, "if (!seq) {", () => {
       const margs = calls.map((c, j) => val_words(emit_args({ ...pl,
@@ -2762,22 +2764,27 @@ function c_header(segs: Seg[], clos: string[]): string {
     `CONSTV u64 TAB_${i}[] = { ${r} };`)].join("\n\n");
 }
 
-// web is what a page changes of the runtime (effs/web.c, gpu_web.c), or none
+// web is a page's own runtime, which asks if the cores open an Image (a fork
+// brings them the !s)
 export function compile_book(book: Bend.Book, web = ""): string {
-  FL = file_new(main_pure(book), false, web);
+  FL = file_new(main_pure(book), false);
   file_book(["main", ...RUNTIME_ADTS]);
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
   const clos = us.flatMap((u) => [...u.clos]);
   const edges = all.flatMap((s) => [...s.refs].map((r) => [s.fid, r]));
   const reach = (from: string[]) => graph_close(new Set(from), edges);
-  const live = reach(["main", ...FL.fids].map(seg_fid));
+  const roots = ["main", ...FL.fids].map(seg_fid);
+  const host = reach([...roots, ...clos]);
+  FL.bangs.forEach((k) => edges.push(["!" + seg_fid(k), seg_fid(k)]));
+  const live = reach(roots);
   const wide = [...FL.bangs].some((k) => fun_of(k).live.some(([, , A]) =>
     ty_holds(A, { tags: "ADT Typ Qua Min Eql", not: true })));
   const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
-  const tabs = c_header(segs, clos);
+  const tabs = c_header(segs, clos) + (web && `\n#define HOST_IMAGE ${
+    Number(host.has("Qua") || host.has("fork"))}`);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
@@ -3265,8 +3272,7 @@ using namespace metal;
   } \
   WL_PUSHN(N);
 #define WL_ROOM(N) \
-  if (${FL.web ? "sp + (N) > stk_end"
-    : "DEVICE && sp + (N) * CUBE >= e.mem + HEAP_OFF + CUBE"}) { \
+  if (DEVICE && sp + (N) * CUBE >= e.mem + HEAP_OFF + CUBE) { \
     err_post(e.mem, ERR_DEEP); \
     return 0; \
   }
@@ -3410,7 +3416,7 @@ static CUfunction gpu_pso;
 static CUdeviceptr gpu_front;
 #endif
 static bool io_gpu;
-static DEV Term*  io_stk;${FL.web && "\nstatic __thread Term* stk_end;"}
+static DEV Term*  io_stk;
 
 static const char* CLI_HELP =
   "usage: %s [+RTS options -RTS] [arguments]\n"
@@ -4683,9 +4689,9 @@ static void* pool_mmap(u64 bytes) {
 }
 
 static Term* pool_stack(void) {
-  u64   len = 1ull << ${FL.web ? "(io_stk ? 25 : 29)" : 31};
+  u64   len = 1ull << 31;
   u64   alt = 4 * SIGSTKSZ;
-  char* p   = pool_mmap(len + 16384 + alt);${FL.web && "\n  stk_end = (Term*)(p + len);"}
+  char* p   = pool_mmap(len + 16384 + alt);
   if (mprotect(p + len, 16384, PROT_NONE)) {
     err_fail("stack guard failed");
   }
@@ -5148,7 +5154,7 @@ static void gpu_pass(u64* H) {
 #define gpu_make(p) true
 #define gpu_span()  0
 #define gpu_load(b)
-${FL.web ? "static void gpu_pass(u64* H);" : "#define gpu_pass(H)"}
+#define gpu_pass(H)
 
 #endif
 
@@ -5278,7 +5284,7 @@ static bool corpus_grow(u64* H, u64 need) {
 static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
   io_gpu     = gpu;
   KEEP_WORDS = gpu ? CHUNK : CAP_WORDS;
-  u64 size   = (!gpu ? 1ull << ${FL.web ? 31 : 33} : bytes != 0 ? bytes : gpu_span())
+  u64 size   = (!gpu ? 1ull << 33 : bytes != 0 ? bytes : gpu_span())
     & ~16383ull;
   CORPUS     = gpu ? gpu_map(size) : corpus_map(size);
   u64* H     = CORPUS;
