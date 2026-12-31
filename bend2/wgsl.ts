@@ -193,7 +193,9 @@ const HEAD = { BUMP: 0, CAP: 2, SIDE: 4, SIDES: 6, QUEUED: 8, HELD: 10,
   WIDE: 11, TASKS: 12, STOP: 14, ROUND: 16, LOW: 18, HIGH: 19, GONE: 20,
   FIRST: 22, LATE: 24, DONE: 64, ERROR: 96, ROOT: 128 };
 
-const ERRORS = { 10: "a loop on the GPU passed 2^18 turns, or a task's loops 2^24",
+const ERRORS = { 1: "more tasks than the GPU's queue holds",
+  3: "more than the GPU's heap holds", 7: "a recursion too deep for the GPU",
+  10: "a loop on the GPU passed 2^18 turns, or a task's loops 2^24",
   11: "frontier drained without a result" };
 
 function die(m: string): never {

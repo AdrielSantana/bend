@@ -137,7 +137,9 @@ const BANGS: Bang[] = [
     "run/bang_trees", "run/bang_lists", "run/bang_arrays", "run/bang_atomic",
     // what stays on the device: an array's copy, and Images
     "run/bang_twin", "run/bang_ends", "run/bang_handle", "run/bang_image",
-    "run/bang_lent"]
+    "run/bang_lent",
+    // what the device gives up on, for the cores
+    "run/bang_over", "run/bang_after"]
     .map((name) => ({ file: "tests/" + name + ".bend" })),
   bench("hashmap", "4206244792", { "  11n": "  2n", "(16384)": "(256)" }),
   // trees that one `!` returns and the next takes, or the host opens
@@ -156,13 +158,21 @@ const BANGS: Bang[] = [
   // an Image held while each end of the heap fills
   { file: "tests/run/bang_held.bend", want: "363973067\n2847433188",
     args: ["40", "+RTS", "--gpu", "24MB", "-RTS"] },
-  // a tree past the heap, and a leaf that loops past the lane's bound
-  bench("merkle", /^bend: out of memory: .+\nexit 1$/, {}, "+RTS", "--gpu",
-    "64MB", "-RTS"),
-  bench("mandelbrot", /^bend: .+\nexit 1$/, { "!(18n": "!(2n",
+  // a tree past the heap, and leaves that loop past the lanes' bounds
+  bench("merkle", "3104235417", {}, "+RTS", "--gpu", "64MB", "-RTS"),
+  bench("mandelbrot", "30650296", { "!(18n": "!(2n",
     "  51n": "  U32.to_nat(300000)" }),
-  { file: "tests/run/bang_loops.bend", want: /^bend: a loop .+\nexit 1$/,
+  { file: "tests/run/bang_loops.bend", want: "1513690156",
     args: ["100000", "4000"] },
+  { file: "tests/run/bang_tight.bend",
+    args: ["+RTS", "--gpu", "24MB", "-RTS"] },
+  { file: "tests/run/bang_stray.bend",
+    args: ["+RTS", "--gpu", "32MB", "-RTS"] },
+  { file: "tests/run/bang_stray.bend",
+    want: "1035496144 1035496144\n1642085376\n1035496144 1035496144",
+    args: ["text", "+RTS", "--gpu", "32MB", "-RTS"] },
+  ...[[], ["array"]].map((args) => ({ file: "tests/run/bang_lost.bend", args,
+    want: /^bend: a loop .+\nexit 1$/ })),
 ];
 
 // What spoils a module: goes before it, on the page and on its workers.

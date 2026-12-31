@@ -84,7 +84,7 @@ export function warm() {
 function gpu_lane({ mod, any, tell, turn, draws, warmed }) {
   const L      = GPU?.layout;
   const rounds = new Map();
-  let state = 0, bad = null, count = 0, pages = 0, late = false, opened;
+  let state = 0, where = "", bad = null, count = 0, pages = 0, late = false, opened;
   let dev, M, P, Q, S, back, group, sheet, kernels, brush, canvases;
 
   // The adapter, the device and its buffers, then the shader's compiling,
@@ -130,8 +130,9 @@ function gpu_lane({ mod, any, tell, turn, draws, warmed }) {
       }
       [brush, kernels] = all;
       state   = 1;
-      tell(`on ${name}, its shader compiled in ${
-        ((performance.now() - since) / 1000).toFixed(1)} s`);
+      where   = `on ${name}, its shader compiled in ${
+        ((performance.now() - since) / 1000).toFixed(1)} s`;
+      tell(where);
     }).catch(refuse);
     mod.HEAPU32.set([L.HEAP / 2, pages, L.atomics ? 1 : 0,
       size / 4 - (size >>> 12) - 1], heap / 4);
@@ -318,6 +319,9 @@ function gpu_lane({ mod, any, tell, turn, draws, warmed }) {
       pass.end();
       dev.queue.submit([enc.finish()]);
       return off.canvas.transferToImageBitmap();
+    },
+    over(code) {
+      tell(`${where}, but for a ! on the cores: ${L.errors[code]}`);
     },
     why(code, text, max) {
       const why = new TextEncoder().encode(L.errors[code] ?? "error " + code);

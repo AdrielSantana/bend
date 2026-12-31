@@ -160,9 +160,19 @@ an `Array<U32>` or `Array<F32>` of 4 KiB or more, both sides keep a copy: only t
 words stored since travel, and those a `!` stored when the program reads them, so
 an effect's C reads and stores a word by `blk_read` and `blk_write`. An `Image`
 that a `!` made stays there, where `Window.frame` draws it and the next `!` finds
-it, if only `!`s match on one in the program. A loop of more than 2^18 turns in a
-`!`, or 2^24 of all the loops of one of its leaves, is an error here. If the GPU
-is lost while the program uses it, `run` throws.
+it, if only `!`s match on one in the program. If the GPU is lost while the
+program uses it, `run` throws.
+
+A `!` has limits there: 2^18 turns of a loop, 2^24 of all the loops of a leaf,
+the GPU's heap, and a recursion some hundreds deep. One past them the cores run
+again, and that def's from then on. It is an error if the GPU alone has what the
+program goes on with: an `Image` that stays there, or, once a `!` of that def has
+ended there, words of an array that a `!` stored and the program has not read.
+
+An `F32` has 32 bits as anywhere, but a browser lets its GPU fuse a product and
+a sum and reorder them, where Bend computes floats as written: the last bits may
+not be the cores'.
+
 `gpu: "any"`, for a test, takes a software device too, and the first `!` waits
 for the shader.
 
