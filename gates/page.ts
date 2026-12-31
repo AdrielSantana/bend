@@ -59,11 +59,13 @@ const LACKS = new RegExp("^io_((tcp|udp|http|port|server|select|stream|process"
   + "|effect_table)");
 
 // Goes before every module: SwiftShader is the one adapter it can have, so no
-// shader of this gate runs on the machine's GPU, and its first dispatch tells
-// the page.
+// shader of this gate runs on the machine's GPU, and its first dispatch and
+// each picture it draws tell the page.
 const GUARD = `if (globalThis.GPUAdapter) {
   const { requestDevice } = GPUAdapter.prototype;
   const { dispatchWorkgroups } = GPUComputePassEncoder.prototype;
+  const { draw } = GPURenderPassEncoder.prototype;
+  const page = new BroadcastChannel(import.meta.url);
   let told = false;
   GPUAdapter.prototype.requestDevice = function (...xs) {
     if (this.info.architecture !== "swiftshader") {
@@ -72,8 +74,12 @@ const GUARD = `if (globalThis.GPUAdapter) {
     return requestDevice.apply(this, xs);
   };
   GPUComputePassEncoder.prototype.dispatchWorkgroups = function (...xs) {
-    told ||= new BroadcastChannel(import.meta.url).postMessage(0) ?? true;
+    told ||= page.postMessage("dispatched") ?? true;
     return dispatchWorkgroups.apply(this, xs);
+  };
+  GPURenderPassEncoder.prototype.draw = function (...xs) {
+    page.postMessage("drawn");
+    return draw.apply(this, xs);
   };
 }
 `;
@@ -83,7 +89,7 @@ const GUARD = `if (globalThis.GPUAdapter) {
 const PAGE = `<!doctype html><meta charset="utf-8"><title>page</title>
 <style>body { margin: 20px }</style><input id="other"><br><canvas id="c"></canvas>
 <script>
-let lines = [], code = null, stop = null, dispatched = false, where = "";
+let lines = [], code = null, stop = null, where = "", dispatched = 0, drawn = 0;
 async function go(name, options) {
   const own = lines = [];
   const say = (text) => own.push(text.trimEnd());
@@ -91,11 +97,13 @@ async function go(name, options) {
   stop = new AbortController();
   code = null;
   const at = new URL(encodeURIComponent(name) + ".wasm.js", location).href;
-  new BroadcastChannel(at).onmessage = () => dispatched = true;
+  new BroadcastChannel(at).onmessage = ({ data }) => data === "drawn" ? drawn++
+    : dispatched++;
   const { run } = await import(at);
   return code = await run({ canvas: c, signal: stop.signal, print: say,
     error: say, device: (text) => where = text, ...options }).catch((e) => "rejected: " + e.message);
 }
+const pixels = () => c.getContext("2d").getImageData(0, 0, 64, 48).data;
 const pixel = (x, y) => [...c.getContext("2d").getImageData(x, y, 1, 1).data]
   .join();
 </script>`;
@@ -124,7 +132,9 @@ const BANGS: Bang[] = [
     "run/array_fork", "run/array_atomic_fadd", "run/array_redirect_race",
     "run/stencil3d", "reg/spin_array_hold", "run/bang_rounds",
     // every kind of value, there and back
-    "run/bang_trees", "run/bang_lists", "run/bang_arrays", "run/bang_atomic"]
+    "run/bang_trees", "run/bang_lists", "run/bang_arrays", "run/bang_atomic",
+    // what stays on the device: an array's copy, and Images
+    "run/bang_twin", "run/bang_handle", "run/bang_image"]
     .map((name) => ({ file: "tests/" + name + ".bend" })),
   bench("hashmap", "4206244792", { "  11n": "  2n", "(16384)": "(256)" }),
   // trees that one `!` returns and the next takes, or the host opens
@@ -134,10 +144,16 @@ const BANGS: Bang[] = [
   bench("mandelbrot", "887240761", { "!(18n": "!(2n", "  51n": "  7n" }),
   bench("queens", "774553824", { "!(17n": "!(10n", "  17\n": "  5\n",
     "11730": "625" }),
+  { file: "tests/run/bang_twin.bend", want: "1193166872", small: {
+    "Array.set(U32, a, x, 5)":
+      "Array.set.fin(U32, Array.atomic.add(a, x, 5))" } },
   // trees of some 150 KB a round, which a leak would fill the heap with
   { file: "tests/run/bang_rounds.bend", want: "4092495960",
     small: { "(y % 9 : U32)": "(12 + y % 3 : U32)" },
     args: ["300", "+RTS", "--gpu", "32MB", "-RTS"] },
+  // an Image held while the cores fill their end of the heap
+  { file: "tests/run/bang_held.bend", want: "363973067",
+    args: ["40", "+RTS", "--gpu", "24MB", "-RTS"] },
   // a tree past the heap, and a leaf that loops past the lane's bound
   bench("merkle", /^bend: out of memory: .+\nexit 1$/, {}, "+RTS", "--gpu",
     "64MB", "-RTS"),
@@ -415,9 +431,8 @@ async function window_on(tab: Tab, mode: string): Promise<void> {
   await said("it opens with the focus" + mode, "focus True");
   await is("a canvas with no size is the window's" + mode,
     "[c.clientWidth, c.clientHeight, c.width, c.height]", [64, 48, 64, 48]);
-  await is("every pixel" + mode, `[...c.getContext("2d")
-    .getImageData(0, 0, 64, 48).data].every((v, i) => v === [(i >> 2) % 64 * 4,
-      (i >> 8) * 5, 128, 255][i % 4])`, true);
+  await is("every pixel" + mode, `[...pixels()].every((v, i) =>
+    v === [(i >> 2) % 64 * 4, (i >> 8) * 5, 128, 255][i % 4])`, true);
 
   await strike("t");
   await said("a letter" + mode, "key 116 True", "text t", "key 116 False");
@@ -661,11 +676,11 @@ async function gpu(name = ""): Promise<void> {
     // a page each: an error may leave the device lost
     const tab = await browser.tab("iso");
     const got = await ran(tab, own, `{ gpu: "any", args:
-      ${JSON.stringify(args)} }`, 180);
+      ${JSON.stringify(args)} }`, LIMIT / 2);
     check(what, want instanceof RegExp ? want.test(got) || got : got,
       want instanceof RegExp ? true : want ?? tests.find((t) => file
         === "tests/" + test.test_path(t))?.want);
-    check(what + ", on the device", await tab.run("dispatched"), true);
+    check(what + ", on the device", await tab.run("dispatched"), 1);
     await tab.send("Page.close");
   });
   await browser.close();
@@ -677,6 +692,7 @@ async function gpu(name = ""): Promise<void> {
 async function device(): Promise<void> {
   check("rounds builds", await build("tests/run/bang_rounds.bend", "rounds"), "");
   check("echo builds", await build("tests/gfx/echo.bend", ECHO), "");
+  check("kept builds", await build("tests/gfx/kept.bend", "kept"), "");
   spoil("rounds", "no_shader", NO_SHADER);
   spoil("rounds", "lost", ninth("dev.destroy()"));
   spoil("rounds", "invalid", ninth("dev.createBuffer({ size: 4, usage: 3 })"));
@@ -707,16 +723,46 @@ async function device(): Promise<void> {
     ends("a fault of WebGPU's in mid-run", "invalid", gpu("64MB"),
       /^exit rejected: a ! failed on the GPU: .*usage/i, /^on goo/),
     goes_over(await browser.tab("iso")),
+    stays(await browser.tab("iso")),
   ]);
   await browser.close();
+}
+
+// Images that stay on the device are drawn there, pixel for pixel as the
+// cores draw them
+async function stays(tab: Tab): Promise<void> {
+  const { run } = tab;
+  const { strike, is } = hands(tab);
+  await run("void go('kept', { args: ['+RTS', '--gpu', 'off', '-RTS'] })");
+  check("the cores' picture is still", await run(`(async () => {
+    for (let i = 0, was = "", now; i < 40; i++, was = now) {
+      await new Promise((r) => setTimeout(r, 500));
+      now = c.width === 64 ? pixels().join() : "";
+      if (now === was && new Set(now.split(",")).size > 99) {
+        window.held = pixels();
+        return drawn;
+      }
+    }
+  })()`), 0);
+  await strike("q");
+  await is("it quits", "code", 0);
+  await run("void go('kept', { gpu: 'any' })");
+  for (const end = Date.now() + 100_000; Date.now() < end
+    && !await run("drawn > 41"); await Bun.sleep(100)) {}
+  check("the device draws the frames and the overlay", await run("drawn > 41"),
+    true);
+  await is("the device draws the same picture", `pixels()
+    .filter((v, i) => v !== held[i]).length`, 0);
+  await strike("q");
+  await is("it quits again", "code", 0);
 }
 
 // a window opens at once, and its frames are the cores' and then the device's
 async function goes_over(tab: Tab): Promise<void> {
   const { run } = tab;
   const { strike, is, said } = hands(tab);
-  const whole = `[...c.getContext("2d").getImageData(0, 0, 64, 48).data]
-    .every((v, i) => v === [(i >> 2) % 64 * 4, (i >> 8) * 5, 128, 255][i % 4])`;
+  const whole = `[...pixels()].every((v, i) =>
+    v === [(i >> 2) % 64 * 4, (i >> 8) * 5, 128, 255][i % 4])`;
   await run("void go('echo')");
   await said("a window on the cores", "focus True");
   await is("its picture", whole, true);
