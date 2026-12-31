@@ -379,9 +379,8 @@ static void gpu_start(void) {
 // Room for a node that goes up, all of its class's block, since a lane may
 // make another node of it.
 static u64 gpu_node(Env e, u64 len, GpuWhose of) {
-  u32 cls = cls_fit(len);
-  u64 l   = gpu_room(e, 1ull << cls);
-  gpu_send(&gpu_out, l * 2, 2 << cls, gpu_far + l, 0);
+  u32 cls    = cls_fit(len);
+  u64 l      = gpu_room(e, 1ull << cls);
   gpu_given += of == GPU_OWN;
   return l;
 }
@@ -394,7 +393,6 @@ static u64 gpu_spot(Env e, bool mine) {
   }
   gpu_spots   -= 1;
   gpu_spot_at -= 1;
-  gpu_send(&gpu_out, gpu_spot_at * 2, 2, gpu_far + gpu_spot_at, 0);
   gpu_given += mine;
   return gpu_spot_at;
 }
@@ -490,8 +488,9 @@ static u64 gpu_array(Env e, Term t, GpuWhose of, bool cell) {
   return w->at;
 }
 
-// Lays what the jobs ask for and all it holds, and sends it: a shared cell's
-// place to one buffer, then its count to the other.
+// Lays what the jobs ask for and all it holds, and sends this side's part of
+// the heap whole, since every other word of it may be a cell's; then arrays
+// over it, and a shared cell's count to the other buffer.
 static void gpu_up(Env e) {
   gpu_cells_n = 0;
   while (gpu_job_n != 0) {
@@ -517,6 +516,8 @@ static void gpu_up(Env e) {
     c->there        = gpu_far[c->to];
     gpu_far[c->to] &= ~(u64)RFC_CNT;
   }
+  GpuRun all = { gpu_low * 2, (gpu_high - gpu_low) * 2, gpu_far + gpu_low, 0 };
+  gpu_js_send(&all, 1);
   gpu_js_send(gpu_out.run, gpu_out.n);
   gpu_out.n = 0;
   for (u32 i = 0; i < gpu_cells_n; i += 1) {
