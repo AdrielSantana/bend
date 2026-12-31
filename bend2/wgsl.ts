@@ -205,7 +205,9 @@ function lane_c(c: string): string {
   // what a task leaves goes through S; an error is seen in a lane's own
   // word, and every loop polls by itself; H holds no ring and no stack; a
   // join count and a shared cell's start in M; a shared node's last owner
-  // may have to leave it for the next round (rfc_last)
+  // may have to leave it for the next round (rfc_last); a return pops at the
+  // loop's head: right after the call that ran a lane's pixels Metal's
+  // compiler lost the pop, for 16 lanes at once, in one frame of a thousand
   const edits: [string | RegExp, string][] = [
     [/^#define err_seen\(H\).*$/m, "#define err_seen(H) 0"],
     [/^#define err_spun\(H, n\).*$/m, "#define err_spun(H, n) false"],
@@ -214,6 +216,12 @@ function lane_c(c: string): string {
       "  if (stk_full(sp + (N) * CUBE)) {"],
     ["static Term work_loop(Env e, DEV Term* sp, Term t, u32 seq) {",
       "static Term work_loop(Env e, Own* sp, Term t, u32 seq) {"],
+    ["sp -= LANE_STEP; WL_DYN((u32)STK(0)); }", "WL_DYN(~0u); }"],
+    ["  switch (fid) {\n#else", `  if (fid == ~0u) {
+    sp -= LANE_STEP;
+    fid = (u32)STK(0);
+  }
+$&`],
     ["  e.mem[loc + ar + 1] = ((u64)idx << 32) | rem;\n", `$&
   task_open(e.mem, loc + ar + 1, rem);\n`],
     ["FAR void term_drop(Env e, Term t) {", `Term rfc_last(Env e, Term t);
