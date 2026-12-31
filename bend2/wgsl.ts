@@ -87,6 +87,7 @@ type Unit = {
   tab: number[];
   done: Map<string, Fun>;
   pure: Map<string, boolean>;
+  atomics: boolean;
 };
 
 type Fn = {
@@ -281,10 +282,10 @@ function ast_of(c: string, dir: string, cc: string): N {
 // Unit
 // ====
 
-function unit_new(ast: N): Unit {
+function unit_new(ast: N, atomics: boolean): Unit {
   const u: Unit = { tds: new Map(), recs: new Map(), fns: new Map(),
     globs: new Map(), enums: new Map(), tys: new Map(), tabs: new Map(),
-    tab: [], done: new Map(), pure: new Map() };
+    tab: [], done: new Map(), pure: new Map(), atomics };
   for (const d of ast.inner ?? []) {
     if (d.kind === "TypedefDecl") {
       u.tds.set(d.name, d);
@@ -824,7 +825,10 @@ function store(f: Fn, pl: Place, v: Val): void {
     return y === pl.r ? undefined : emit(f, `${pl.r} = ${y};`);
   }
   if (wide(t)) {
-    return emit(f, `st_${pl.lk === "heap" ? "P" : "S"}(${pl.ix}, ${x.s});`);
+    const whole = f.u.atomics && /^c_blk_(fill|half|node)/.test(f.name);
+    return emit(f, whole && x.x?.startsWith("P[")
+      ? `mv(${pl.ix}, ${x.x.slice(2, -1)});`
+      : `st_${pl.lk === "own" ? "S" : whole ? "PM" : "P"}(${pl.ix}, ${x.s});`);
   }
   emit(f, pl.lk === "own" || t.k !== "int" || t.w !== 32
     ? die("a corpus store of a " + t.k)
@@ -1878,7 +1882,21 @@ fn word(i: u32) -> u32 {
 fn put(i: u32, v: u32) {
   ${atomics ? "atomicStore(&M[i], v)" : "P[i] = v"};
 }
+${atomics ? `
+// Two words of a block, whichever of the two its kind keeps them in: the
+// functions that copy one whole do not ask.
+fn st_PM(i: u32, v: vec2<u32>) {
+  st_P(i, v);
+  put(i, v.x);
+  put(i + 1u, v.y);
+}
 
+fn mv(i: u32, j: u32) {
+  st_P(i, ld_P(j));
+  put(i, word(j));
+  put(i + 1u, word(j + 1u));
+}
+` : ""}
 fn err_post(code: u32) {
   if (atomicLoad(&M[ERROR]) == 0u) {
     atomicStore(&M[ERROR], code);
@@ -2466,7 +2484,8 @@ export type Lane = { text: string; tab: number[];
   layout: Record<string, unknown> };
 
 export function lane(c: string, dir: string, cc: string): Lane {
-  const u = unit_new(ast_of(c, dir, cc));
+  const atomics = /\ba32_\w+\(blk_ptr\(/.test(c);
+  const u = unit_new(ast_of(c, dir, cc), atomics);
   const num = (k: string) => Number(new RegExp(`^#define ${k} (\\d+)$`, "m")
     .exec(c)?.[1] ?? die("the runtime has no " + k));
   const page = (n: number) => Math.ceil(n / PAGE) * PAGE;
@@ -2480,7 +2499,6 @@ export function lane(c: string, dir: string, cc: string): Lane {
   fun_of(u, "work_loop", [env, val(VOID, { pk: "own", ix: "sp" }), val(U64),
     val(U32)]);
   fun_of(u, "term_drop", [env, val(U64)]);
-  const atomics = /\ba32_\w+\(blk_ptr\(/.test(c);
   const own = KERNELS(tab_of(u, "FID_T")) + HELPERS(atomics);
   const fns = new Map([...u.done.values()].map((g) => [g.name, g.text]));
   const live = new Set<string>();

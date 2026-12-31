@@ -119,7 +119,9 @@ const BANGS: Bang[] = [
     "rfc/drop_spine_wordless", "compile/fork_leaf_handoff",
     // arrays shared by a fork's leaves, and handed back
     "run/array_fork", "run/array_atomic_fadd", "run/array_redirect_race",
-    "run/stencil3d", "reg/spin_array_hold", "run/bang_rounds"]
+    "run/stencil3d", "reg/spin_array_hold", "run/bang_rounds",
+    // every kind of value, there and back
+    "run/bang_trips", "run/bang_atomic"]
     .map((name) => ({ file: "tests/" + name + ".bend" })),
   bench("hashmap", "4206244792", { "  11n": "  2n", "(16384)": "(256)" }),
   // trees that one `!` returns and the next takes, or the host opens
