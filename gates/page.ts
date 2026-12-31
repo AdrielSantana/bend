@@ -135,7 +135,8 @@ const BANGS: Bang[] = [
     // every kind of value, there and back
     "run/bang_trees", "run/bang_lists", "run/bang_arrays", "run/bang_atomic",
     // what stays on the device: an array's copy, and Images
-    "run/bang_twin", "run/bang_ends", "run/bang_handle", "run/bang_image"]
+    "run/bang_twin", "run/bang_ends", "run/bang_handle", "run/bang_image",
+    "run/bang_lent"]
     .map((name) => ({ file: "tests/" + name + ".bend" })),
   bench("hashmap", "4206244792", { "  11n": "  2n", "(16384)": "(256)" }),
   // trees that one `!` returns and the next takes, or the host opens
