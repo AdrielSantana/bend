@@ -153,10 +153,15 @@ cores; they stay there where the browser lends no GPU, a software one or not
 enough of it. The GPU has a heap of its own, 256 MiB, and `args` that hold
 `"+RTS", "--gpu", "512MB", "-RTS"` give it another size: a page has room for
 1 GiB beside ten threads, for 384 MiB beside 32. `"off"` keeps every `!` on the
-cores. What a `!` takes and gives is copied there and back. A loop of more than
-2^18 turns in a `!` is an error here. If the GPU is lost while the program uses
-it, `run` throws. `gpu: "any"`, for a test, takes a software device too, and the
-first `!` waits for the shader.
+cores. What a `!` takes and gives is copied there and back, but for two things. Of
+an `Array<U32>` or `Array<F32>` of 4 KiB or more, both sides keep a copy: only the
+words stored since travel, and those a `!` stored when the program reads them, so
+an effect's C reads and stores a word by `blk_read` and `blk_write`. An `Image`
+that a `!` made stays there, where `Window.frame` draws it and the next `!` finds
+it, if only `!`s match on one in the program. A loop of more than 2^18 turns in a
+`!` is an error here. If the GPU is lost while the program uses it, `run` throws.
+`gpu: "any"`, for a test, takes a software device too, and the first `!` waits
+for the shader.
 
 A page can call `run` again, or for two programs at once, each on a canvas of
 its own: on one, both would draw and both hear the keys. It needs Chrome 137,

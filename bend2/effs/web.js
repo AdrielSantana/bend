@@ -326,7 +326,13 @@ function worker() {
     },
     // A bitmap is not made from shared memory: the pixels go through an image,
     // kept while its size is. A pointer past 2 GiB comes as a negative number.
+    // An image that gpu_lane drew is a bitmap already.
     async show(ask, ptr, w, h) {
+      if (page.image) {
+        post(ask, page.image);
+        page.image = null;
+        return;
+      }
       if (through?.width !== w || through.height !== h) {
         through = new ImageData(w, h);
       }
@@ -368,7 +374,7 @@ function worker() {
       onExit: (code) => post("exit", code),
       preRun: [(m) => {
         mod = m;
-        m.gpu = gpu_lane({ mod, any: data.gpu === "any", turn,
+        m.gpu = gpu_lane({ mod, any: data.gpu === "any", turn, draws: data.canvas,
           tell: (text) => post("device", text) });
         for (const [name, held] of Object.entries(data.files)) {
           m.FS.mkdirTree("/" + name.replace(/[^/]*$/, ""));

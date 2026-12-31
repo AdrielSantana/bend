@@ -46,8 +46,12 @@ static void window_sq(u64* H, u32* pix, u32 w, u32 h, Term t, u32 s, u32 x,
   }
 }
 
+// An Image the device has is drawn there instead (gpu_web.c).
 static void window_fill(Env e, u32* pix, u32 w, u32 h, Term image,
   u32 opaque) {
+  if (gpu_draw(e, image, w, h, opaque != 0)) {
+    return;
+  }
   window_sq(e.mem, pix, w, h, image, 1u << cls_fit(w > h ? w : h), 0, 0,
     opaque);
 }

@@ -158,6 +158,7 @@ const PRELUDE = [
   "int __clz(int);",
   "int __popc(unsigned);",
   "_Bool stk_full(Own*);",
+  "unsigned* blk_cell(unsigned long long*, unsigned long long, unsigned);",
   "void task_open(unsigned long long*, unsigned long long, unsigned);",
   ...Object.keys(MATH).map((m) => `float ${m}(float${m === "pow"
     || m === "atan2" || m === "fmod" ? ", float" : ""});`),
@@ -182,8 +183,13 @@ const OWN = 52;
 const ROW = 2 * LANES;
 
 // The header's u32 words, those the C counts from its LINEs and the rounds'.
+// From LOW on the heap is the host's: the bang's arguments up to HIGH, of
+// which GONE were freed, and the arrays that stay. FIRST is the bang's task,
+// two words, 0 once it is queued. LATE says the last round left cells for one
+// more (rfc_last).
 const HEAD = { BUMP: 0, CAP: 2, SIDE: 4, SIDES: 6, QUEUED: 8, HELD: 10,
-  WIDE: 11, TASKS: 12, STOP: 14, ROUND: 16, DONE: 64, ERROR: 96, ROOT: 128 };
+  WIDE: 11, TASKS: 12, STOP: 14, ROUND: 16, LOW: 18, HIGH: 19, GONE: 20,
+  FIRST: 22, LATE: 24, DONE: 64, ERROR: 96, ROOT: 128 };
 
 const ERRORS = { 10: "a loop on the GPU passed 2^18 turns",
   11: "frontier drained without a result" };
@@ -235,10 +241,13 @@ $&`],
   ];
   return edited(c.slice(0, cut("Work")) + c.slice(cut("Work"), cut("Monk"))
     .replace(/\breturn (?!0;|WL_)([^;]+);/g, "{ lane_out(e, $1); return 0; }")
-    + c.slice(cut("Monk")), edits);
+    + c.slice(cut("Monk")), edits).replace(CELL, "$1blk_cell(");
 }
 
 const ROOM = "  if (DEVICE && sp + (N) * CUBE >= e.mem + HEAP_OFF + CUBE) {";
+
+// an Array.atomic's word
+const CELL = /(\ba32_\w+\()blk_ptr\(/g;
 
 function edited(c: string, edits: [string | RegExp, string][]): string {
   return edits.reduce((s, [a, b]) => {
@@ -247,12 +256,18 @@ function edited(c: string, edits: [string | RegExp, string][]): string {
   }, c);
 }
 
-// The host's C as a page runs it: a corpus and stacks that fit its 4 GiB, and
-// a stack's end that no guard page tells (page, which is effs/page.c).
+// The host's C as a page runs it: a corpus and stacks that fit its 4 GiB, a
+// stack's end that no guard page tells, and what the program does to an array
+// or an Image that the device has too (page, which is effs/page.c). An
+// Array.set reads the word it drops: clang leaves such a load out, but not a
+// look at whether the word is here.
 export function page_c(c: string, page: string): string {
   const more = (at: string, add: string): [string, string] =>
     [at, at.replace(/\$/g, "$$$$") + add];
-  return edited(c, [
+  const read = (seg: string) => seg.replace(
+    /^ +u32 (\w+) = blk_read\(e\.mem, 0, .*;\n/gm, (line, x) =>
+      seg.split(new RegExp(`\\b${x}\\b`)).length > 2 ? line : "");
+  return edited(c.split(/^(?=\}| {2}WL_CASE\()/m).map(read).join(""), [
     [ROOM, "  if (sp + (N) > stk_end) {"],
     ["  u64   len = 1ull << 31;\n", "  u64   len = 1ull << (io_stk ? 25 : 29);\n"],
     more("  char* p   = pool_mmap(len + 16384 + alt);\n",
@@ -260,7 +275,16 @@ export function page_c(c: string, page: string): string {
     ["(!gpu ? 1ull << 33 :", "(!gpu ? 1ull << 31 :"],
     ["#define gpu_pass(H)\n", ""],
     ["// Heap\n// ====\n", page + "\n$&"],
-  ]);
+    more("INLINE void heap_free(Env e, u32 cls, u64 loc) {\n",
+      "  if (gpu_let(cls, loc)) {\n    return;\n  }\n"),
+    ["    if (!term_triv(t)) {\n      u64 tag = term_tag(t);\n",
+      "    if (gpu_away(t)) {\n      gpu_shed(t);\n      t = 0;\n    }\n$&"],
+    ["  return (u64)*blk_ptr(H, loc, i);\n",
+      "  gpu_see(loc * 2 + i);\n$&"],
+    more("    *blk_ptr(H, loc, i) = (u32)v;\n", "    gpu_set(loc * 2 + i);\n"),
+    ["  COPY(e.mem + dst, e.mem + src, n);\n", "  gpu_look(src, n);\n$&"],
+    ["      pool_open();\n      cube_run(H, false);\n", "      gpu_rest();\n$&"],
+  ]).replace(CELL, "$1gpu_cell(");
 }
 
 // Its typed AST, of what the work loop reaches alone: clang writes some
@@ -1335,11 +1359,15 @@ const INLINE: Record<string, (vs: Val[]) => Val> = {
     t: U32 }),
   term_rfc: ([t]) => ({ s: t.n ? "false" : `(${t.s}.y >= 0x80000000u)`,
     t: BOOL }),
-  blk_ptr: ([h, loc, i]) => ({ s: "", t: { k: "ptr", to: U32 }, p: {
-    pk: "heap", ix: ix_add(ix_add((h.p as { ix: string }).ix,
-      ix_mul(low(loc), 2)), low(i)) } }),
+  blk_ptr: ([, loc, i]) => word_ptr(ix_add(ix_mul(low(loc), 2), low(i))),
+  blk_cell: ([, loc, i]) => word_ptr(`marked(${ix_add(ix_mul(low(loc), 2),
+    low(i))})`),
   __threadfence: () => ({ s: "", t: VOID }),
 };
+
+function word_ptr(ix: string): Val {
+  return { s: "", t: { k: "ptr", to: U32 }, p: { pk: "heap", ix } };
+}
 
 const NODELESS: Record<string, (vs: Val[]) => Val> = {
   term_triv: () => ({ s: "true", t: BOOL }), term_peek: (vs) => vs[1],
@@ -1871,7 +1899,8 @@ function fn_param(f: Fn, p: N, v: Val, i: number): string[] {
 // buffers, the functions of HAND, 64-bit arithmetic, and libm's answers where
 // WGSL's builtins give none (pow of a negative base, atan2 at the origin).
 //
-// The heap's first page is the host's, for a bang's first task: never freed.
+// A block of the host's (from LOW on) is never freed: what the host laid for
+// the bang is counted, so that it knows if any is left.
 // Free lists: a lane has one for each of the eight small classes; one that
 // holds 256 words is full, as a larger block is alone. What it frees is its
 // own to take again until its next dispatch, which begins by giving the full
@@ -1883,8 +1912,13 @@ function fn_param(f: Fn, p: N, v: Val, i: number): string[] {
 // use of its memory but a dispatch's end. So the last owner takes a node back
 // at once only if it made the cell itself since the group's last barrier
 // (the cell's high word in M); else the cell goes on the lane's late list,
-// through the cell's words in M, which no reader looks at.
+// through the cell's words in M, which no reader looks at. When no task runs,
+// before the first and after the last, none reads: it is calm.
 const HELPERS = (atomics: boolean) => String.raw`
+var<private> low: u32;
+var<private> marks: u32;
+var<private> calm: bool;
+
 fn ld_P(i: u32) -> vec2<u32> {
   return vec2<u32>(P[i], P[i + 1u]);
 }
@@ -1909,21 +1943,28 @@ fn word(i: u32) -> u32 {
 }
 
 fn put(i: u32, v: u32) {
-  ${atomics ? "atomicStore(&M[i], v)" : "P[i] = v"};
+  ${atomics ? "atomicStore(&M[marked(i)], v)" : "P[marked(i)] = v"};
+}
+
+// The 4 KB of a word that a lane stores has its mark, at the end of M, where
+// P has the free lists' stacks: the host knows what of its own copy is old.
+fn marked(i: u32) -> u32 {
+  atomicStore(&M[marks + (i >> 10u)], 1u);
+  return i;
 }
 ${atomics ? `
 // Two words of a block, whichever of the two its kind keeps them in: the
 // functions that copy one whole do not ask.
 fn st_PM(i: u32, v: vec2<u32>) {
   st_P(i, v);
-  put(i, v.x);
-  put(i + 1u, v.y);
+  atomicStore(&M[i], v.x);
+  atomicStore(&M[i + 1u], v.y);
 }
 
 fn mv(i: u32, j: u32) {
   st_P(i, ld_P(j));
-  put(i, word(j));
-  put(i + 1u, word(j + 1u));
+  atomicStore(&M[i], word(j));
+  atomicStore(&M[i + 1u], word(j + 1u));
 }
 ` : ""}
 fn err_post(code: u32) {
@@ -2029,13 +2070,11 @@ fn heap_miss(e: vec2<u32>, c: u32) -> u32 {
   var n = 256u >> min(c, 8u);
   if (h == 0u) {
     let pages = 1u << (max(c, 7u) - 7u);
-    let p = atomicAdd(&M[BUMP], pages);
-    h = HEAP / 2u;
-    if (p + pages > atomicLoad(&M[CAP])) {
+    h = HEAP / 2u + atomicAdd(&M[BUMP], pages) * ${PAGE}u;
+    if (h + pages * ${PAGE}u > low) {
       err_post(3u);
-      return h;
+      return HEAP / 2u;
     }
-    h += p * ${PAGE}u;
     n = ${PAGE}u >> min(c, 7u);
     for (var i = 1u; i < ${PAGE + 1}u; i++) {
       if (i > n) {
@@ -2064,7 +2103,10 @@ fn heap_alloc(e: vec2<u32>, c: u32) -> u32 {
 }
 
 fn heap_free(e: vec2<u32>, c: u32, h: u32) {
-  if (h < HEAP / 2u + ${PAGE}u) {
+  if (h >= low) {
+    if (h < atomicLoad(&M[HIGH])) {
+      atomicAdd(&M[GONE], 1u);
+    }
     return;
   }
   if (c >= 8u) {
@@ -2098,9 +2140,10 @@ fn rfc_wrap(e: vec2<u32>, t: vec2<u32>, n: u32) -> vec2<u32> {
 
 fn rfc_last(e: vec2<u32>, t: vec2<u32>) -> vec2<u32> {
   let r = 2u * t.x;
-  if (atomicLoad(&M[r + 1u]) != e.y) {
+  if (!calm && atomicLoad(&M[r + 1u]) != e.y) {
     atomicStore(&M[r], S[e.x + 16u * LANES]);
     atomicStore(&M[r + 1u], t.y);
+    atomicStore(&M[LATE], 1u);
     S[e.x + 16u * LANES] = t.x;
     return vec2<u32>();
   }
@@ -2336,10 +2379,16 @@ var<workgroup> Ln: vec2<u32>;
 
 @compute @workgroup_size(1)
 fn plan() {
-  let n = atomicLoad(&M[QUEUED]);
+  var n = atomicLoad(&M[QUEUED]);
   let done = atomicLoad(&M[DONE]) != 0u;
+  let first = vec2<u32>(atomicLoad(&M[FIRST]), atomicLoad(&M[FIRST + 1u]));
   if (atomicLoad(&M[STOP]) != 0u) {
     return;
+  }
+  if (n == 0u && first.y != 0u) {
+    st_S(queue(atomicLoad(&M[SIDE]) ^ 1u, 0u), first);
+    atomicStore(&M[FIRST + 1u], 0u);
+    n = 1u;
   }
   if (n == 0u || done || atomicLoad(&M[ERROR]) != 0u) {
     if (!done) {
@@ -2358,6 +2407,7 @@ fn plan() {
   atomicStore(&M[WIDE], select(0u, 1u, n >= ${GROUP}u
     || atomicLoad(&M[HELD]) == n));
   atomicStore(&M[HELD], 0u);
+  atomicStore(&M[LATE], 0u);
   atomicStore(&M[QUEUED], 0u);
   atomicStore(&M[TASKS], n);
   atomicStore(&M[SIDE], atomicLoad(&M[SIDE]) ^ 1u);
@@ -2396,8 +2446,42 @@ fn lpush(q: u32, t: vec2<u32>) {
   }
 }
 
+// What the host has to say of its share of the lanes' heap, before the bang's
+// task: a cell has one more owner (a PAK), or it let go of a block, which
+// waits as a task that cannot fork does, or of an Image, whose cell, if it
+// has one, is told by the bit under that one. While its group grows an Image
+// gives way to its parts.
+fn shed(e: vec2<u32>, t: vec2<u32>, grow: bool, q: u32) {
+  if (((t.y >> 24u) & 63u) == 1u) {
+    atomicAdd(&M[2u * t.x], 1u);
+    return;
+  }
+  var x = vec2<u32>(t.x, (t.y & 0x3FFFFFFFu) | ((t.y & 0x40000000u) << 1u));
+  if (!grow || waits(t)) {
+    c_term_drop(e, x);
+    return;
+  }
+  if (x.y >= 0x80000000u) {
+    if ((atomicSub(&M[2u * x.x], 1u) & 0xFFFFFFu) != 1u) {
+      return;
+    }
+    x = rfc_last(e, x);
+  }
+  for (var j = 0u; j < 4u; j++) {
+    let k = ld_P(2u * (x.x + j));
+    if (!term_triv(k)) {
+      lpush(q, vec2<u32>(k.x, (k.y & 0x7FFFFFFFu) | ((k.y >> 31u) << 30u)));
+    }
+  }
+  heap_free(e, 2u, x.x);
+}
+
 fn one(e: vec2<u32>, t: vec2<u32>, seq: u32, home: u32, grow: bool,
   narrow: bool, q: u32) {
+  if (((t.y >> 24u) & 63u) != 5u) {
+    shed(e, t, grow, q);
+    return;
+  }
   c_work_loop(e, STAK + 2u * e.x, vec2<u32>(t.x, t.y & 0x7FFFFFFFu), seq);
   let r = ld_S(2u * e.x + 17u * LANES);
   if (all(r == vec2<u32>())) {
@@ -2438,6 +2522,9 @@ fn waves(@builtin(workgroup_id) w: vec3<u32>,
   @builtin(local_invocation_index) lane: u32) {
   let round = atomicLoad(&M[ROUND]);
   let me = w.x * ${GROUP}u + lane;
+  low = atomicLoad(&M[LOW]);
+  marks = arrayLength(&M) - (arrayLength(&M) >> 10u) - 1u;
+  calm = atomicLoad(&M[FIRST + 1u]) != 0u || atomicLoad(&M[STOP]) != 0u;
   late(vec2<u32>(me, (round << 8u) | 255u));
   if (lane == 0u) {
     Ln = vec2<u32>(atomicLoad(&M[TASKS]), atomicLoad(&M[WIDE]));
