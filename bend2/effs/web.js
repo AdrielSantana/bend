@@ -271,7 +271,7 @@ export function run({ canvas, args = [], threads, files = {}, save, signal,
       save: (name, data) => save?.(name, data),
       device: (text) => device?.(text),
       exit: (code) => end(done, code),
-      fail: (text) => end(fail, new Error(text)),
+      fail: (error) => end(fail, error),
       open: (...at) => win = window_on(canvas, ...at,
         (ev) => worker.postMessage(ev, [ev.buffer]),
         () => worker.postMessage("shown")),
@@ -375,7 +375,7 @@ function worker() {
           m.FS.writeFile("/" + name, held);
         }
       }],
-    }).catch((e) => post("fail", String(e)));
+    }).catch((e) => post("fail", e));
   };
 }
 

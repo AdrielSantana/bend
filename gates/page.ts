@@ -17,6 +17,8 @@
 //                  gpu: "any", on SwiftShader, the only adapter a page here
 //                  is let have: it compiles a program's shader for half a
 //                  minute or more, so all of them want LIMIT=900
+//   device         where a `!` runs when the device is refused, breaks or is
+//                  lost, and a window whose frames go over to it in mid-run
 //
 // A part has $LIMIT seconds, 150 when none is said, then all of it is killed.
 // It builds $JOBS programs at a time, half as many as the cores.
@@ -77,21 +79,22 @@ const GUARD = `if (globalThis.GPUAdapter) {
 `;
 
 // What a page here holds. go runs a module and answers how it ended; the
-// last one's lines and end stay in lines and code.
+// last one's lines and end stay in lines and code, and where its `!`s run.
 const PAGE = `<!doctype html><meta charset="utf-8"><title>page</title>
 <style>body { margin: 20px }</style><input id="other"><br><canvas id="c"></canvas>
 <script>
-let lines = [], code = null, stop = null, dispatched = false;
+let lines = [], code = null, stop = null, dispatched = false, where = "";
 async function go(name, options) {
   const own = lines = [];
   const say = (text) => own.push(text.trimEnd());
+  where = "";
   stop = new AbortController();
   code = null;
   const at = new URL(encodeURIComponent(name) + ".wasm.js", location).href;
   new BroadcastChannel(at).onmessage = () => dispatched = true;
   const { run } = await import(at);
   return code = await run({ canvas: c, signal: stop.signal, print: say,
-    error: say, ...options }).catch((e) => "rejected: " + e.message);
+    error: say, device: (text) => where = text, ...options }).catch((e) => "rejected: " + e.message);
 }
 const pixel = (x, y) => [...c.getContext("2d").getImageData(x, y, 1, 1).data]
   .join();
@@ -141,6 +144,43 @@ const BANGS: Bang[] = [
   bench("mandelbrot", /^bend: .+\nexit 1$/, { "!(18n": "!(2n",
     "  51n": "  U32.to_nat(300000)" }),
 ];
+
+// What spoils a module: goes before it, on the page and on its workers.
+const NO_PICTURE = `globalThis.createImageBitmap = () => Promise.reject(
+  new Error("no picture"));`;
+
+const NO_SHADER = `if (globalThis.GPUDevice) {
+  const { createShaderModule } = GPUDevice.prototype;
+  GPUDevice.prototype.createShaderModule = function ({ code }) {
+    return createShaderModule.call(this, { code: "fn f() -> u32 {}" + code });
+  };
+}`;
+
+// f, told the device, at its ninth submit: in the third of three `!`s
+const ninth = (f: string): string => `if (globalThis.GPUAdapter) {
+  const { requestDevice } = GPUAdapter.prototype;
+  const { submit } = GPUQueue.prototype;
+  let dev, n = 0;
+  GPUAdapter.prototype.requestDevice = async function (...xs) {
+    return dev = await requestDevice.apply(this, xs);
+  };
+  GPUQueue.prototype.submit = function (...xs) {
+    submit.apply(this, xs);
+    if (++n === 9) {
+      ${f};
+    }
+  };
+}`;
+
+// the adapter passes for hardware: no `!` waits for its shader
+const HARDWARE = `if (navigator.gpu) {
+  const ask = navigator.gpu.requestAdapter.bind(navigator.gpu);
+  navigator.gpu.requestAdapter = async () => {
+    const it = await ask();
+    return { limits: it.limits, info: { vendor: "some", architecture: "gpu" },
+      requestDevice: (about) => it.requestDevice(about) };
+  };
+}`;
 
 const fails: string[] = [];
 
@@ -197,8 +237,20 @@ async function build(file: string, name: string): Promise<string> {
   return got.code === 0 ? "" : got.err + got.out;
 }
 
+// the module name again as `as`, with js before it
+function spoil(name: string, as: string, js: string): void {
+  const at = (file: string) => path.join(SITE, file);
+  fs.copyFileSync(at(name + ".wasm"), at(as + ".wasm"));
+  fs.writeFileSync(at(as + ".wasm.js"), js + "\n"
+    + fs.readFileSync(at(name + ".wasm.js"), "utf8"));
+}
+
 // Chrome
 // ======
+
+const SOFTWARE = ["--enable-unsafe-webgpu", "--use-angle=swiftshader",
+  "--enable-unsafe-swiftshader", "--use-webgpu-adapter=swiftshader",
+  "--disable-gpu-watchdog"];
 
 // A headless Chrome at the end of two pipes: it ends with them, so none is
 // left behind however this process ends.
@@ -494,11 +546,7 @@ async function stress(): Promise<void> {
 async function faults(): Promise<void> {
   check("rounds builds", await build("tests/run/bang_rounds.bend", "rounds"), "");
   check("echo builds", await build("tests/gfx/echo.bend", ECHO), "");
-  const module = path.join(SITE, ECHO + ".wasm");
-  fs.copyFileSync(module, path.join(SITE, "broken.wasm"));
-  fs.writeFileSync(path.join(SITE, "broken.wasm.js"), `globalThis
-    .createImageBitmap = () => Promise.reject(new Error("no picture"));`
-    + fs.readFileSync(module + ".js", "utf8"));
+  spoil(ECHO, "broken", NO_PICTURE);
   const browser = chrome("--disable-gpu");
   const tab = await browser.tab("iso");
   const { run, send } = tab;
@@ -521,7 +569,7 @@ async function faults(): Promise<void> {
   await is("a canvas with another context", "[lines, code]", [["Window.open: "
     + "run() was given no canvas to draw on, or it has a window"], 0]);
   await window("broken");
-  await is("a frame that fails", "code", "rejected: Error: no picture");
+  await is("a frame that fails", "code", "rejected: no picture");
 
   // the mouse is given late, when the program that asked for it is gone
   await run(`void (c.requestPointerLock = () => new Promise((give) =>
@@ -599,8 +647,7 @@ async function faults(): Promise<void> {
 
 async function gpu(name = ""): Promise<void> {
   const tests = test.tests_read();
-  const browser = chrome("--enable-unsafe-webgpu", "--use-angle=swiftshader",
-    "--enable-unsafe-swiftshader", "--use-webgpu-adapter=swiftshader");
+  const browser = chrome(...SOFTWARE);
   const bangs = BANGS.filter(({ file }) => file.includes(name));
   await each(bangs, async ({ file, small = {}, args = [], want }, hand) => {
     const what = [file.replace(/^tests\/|\/main.bend$|\.bend$/g, ""),
@@ -624,11 +671,77 @@ async function gpu(name = ""): Promise<void> {
   await browser.close();
 }
 
+// Device
+// ======
+
+async function device(): Promise<void> {
+  check("rounds builds", await build("tests/run/bang_rounds.bend", "rounds"), "");
+  check("echo builds", await build("tests/gfx/echo.bend", ECHO), "");
+  spoil("rounds", "no_shader", NO_SHADER);
+  spoil("rounds", "lost", ninth("dev.destroy()"));
+  spoil("rounds", "invalid", ninth("dev.createBuffer({ size: 4, usage: 3 })"));
+  spoil(ECHO, "echo", HARDWARE);
+  const browser = chrome(...SOFTWARE);
+  const ends = async (what: string, name: string, options: string,
+    want: RegExp, where: RegExp): Promise<void> => {
+    const tab = await browser.tab("iso");
+    const got = await ran(tab, name, options, 120);
+    check(what, want.test(got) || got, true);
+    const at = await tab.run("where");
+    check(what + ", said", where.test(at) || at, true);
+    await tab.send("Page.close");
+  };
+  const gpu = (size: string): string =>
+    `{ gpu: "any", args: ["60", "+RTS", "--gpu", "${size}", "-RTS"] }`;
+  const sum = /^3988446240$/;
+  await Promise.all([
+    ends("a software device", "rounds", "{}", sum,
+      /^on the cores: .* is software$/),
+    ends("--gpu off", "rounds", gpu("off"), sum, /^$/),
+    ends("more than there is", "rounds", gpu("8GB"), sum,
+      /^on the cores: a heap of \d+ bytes is over the \d+ there is for it$/),
+    ends("a shader the browser refuses", "no_shader", gpu("64MB"), sum,
+      /^on the cores: /),
+    ends("a device lost in mid-run", "lost", gpu("64MB"),
+      /^exit rejected: a ! failed on the GPU: the GPU was lost: /, /^on goo/),
+    ends("a fault of WebGPU's in mid-run", "invalid", gpu("64MB"),
+      /^exit rejected: a ! failed on the GPU: .*usage/i, /^on goo/),
+    goes_over(await browser.tab("iso")),
+  ]);
+  await browser.close();
+}
+
+// a window opens at once, and its frames are the cores' and then the device's
+async function goes_over(tab: Tab): Promise<void> {
+  const { run } = tab;
+  const { strike, is, said } = hands(tab);
+  const whole = `[...c.getContext("2d").getImageData(0, 0, 64, 48).data]
+    .every((v, i) => v === [(i >> 2) % 64 * 4, (i >> 8) * 5, 128, 255][i % 4])`;
+  await run("void go('echo')");
+  await said("a window on the cores", "focus True");
+  await is("its picture", whole, true);
+  let wrong = 0;
+  for (const end = Date.now() + 100_000; Date.now() < end
+    && !await run("dispatched"); await Bun.sleep(100)) {
+    wrong += Number(!await run(whole));
+  }
+  await is("its frames went over to the device", "where.slice(0, 11)",
+    "on some gpu");
+  for (let i = 0; i < 20; i++) {
+    await strike("k");
+    wrong += Number(!await run(whole));
+  }
+  check("no picture was wrong", wrong, 0);
+  await strike("q");
+  await is("it quits", "[lines.filter((l) => l === 'text k').length, code]",
+    [20, 0]);
+}
+
 // Main
 // ====
 
 const PARTS: Record<string, (name?: string) => Promise<void>> = { suite,
-  window, stress, faults, gpu };
+  window, stress, faults, gpu, device };
 
 // says what a part found, and ends the gate when it is the last
 function done(cut = ""): never {

@@ -3,7 +3,7 @@
 # mouse, f full screen, w a second window, q close it and end, x end with the
 # window open, e fail in a fork with the window open. gates/page.ts drives
 # it on a page and reads the lines and the pixels: (x, y) is x * 4, y * 5,
-# 128. Without a display Window.open Fails with one line.
+# 128, drawn by a `!`. Without a display Window.open Fails with one line.
 import Base
 
 def pixels(+k: Nat, +s: U32, +x: U32, +y: U32) -> Image:
@@ -153,7 +153,7 @@ def loop(fuel: Nat, window: Window) -> IO(Unit):
       Window.close(window)
     case 1n+f:
       do IO<Unit>:
-        r : Window & Image & List<Event> <- Window.frame(window, pixels(6n, 64, 0, 0))
+        r : Window & Image & List<Event> <- Window.frame(window, pixels!(6n, 64, 0, 0))
         shown(r, w => loop(f, w))
 
 def opened(r: Result<&1, &1, U32 & String, Window>) -> IO(Unit):
