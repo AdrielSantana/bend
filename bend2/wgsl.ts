@@ -164,11 +164,13 @@ const PRELUDE = [
     || m === "atan2" || m === "fmod" ? ", float" : ""});`),
 ].join("\n") + "\n";
 
-// The turns a loop may take: past them its lane posts error 10, and a loop
-// asks every 4096 whether the bang is over. A dispatch that does not end
-// holds the GPU and the screen with it, and Tint adds a count of 64 bits to
-// a loop not bounded by a constant. The bound is a loop's own: a loop in a
-// loop may take their product.
+// The turns a loop may take, and how many times 64 all those of a task: past
+// them its lane posts error 10, and every 64 a loop asks whether the bang is
+// over and adds to its lane's count, in M's words where P has the program's
+// constants. A dispatch that does not end holds the GPU and the screen with it,
+// and Tint adds a count of 64 bits to a loop not bounded by a constant. The
+// count is no private variable, and spent takes the lane: a private one that is
+// not the entry's alone made Metal inline thrice the code of a large kernel.
 const FUEL = 1 << 18;
 
 // Lanes, lanes a group, a page's u64 words, the tasks a half of the queue
@@ -191,7 +193,7 @@ const HEAD = { BUMP: 0, CAP: 2, SIDE: 4, SIDES: 6, QUEUED: 8, HELD: 10,
   WIDE: 11, TASKS: 12, STOP: 14, ROUND: 16, LOW: 18, HIGH: 19, GONE: 20,
   FIRST: 22, LATE: 24, DONE: 64, ERROR: 96, ROOT: 128 };
 
-const ERRORS = { 10: "a loop on the GPU passed 2^18 turns",
+const ERRORS = { 10: "a loop on the GPU passed 2^18 turns, or a task's loops 2^24",
   11: "frontier drained without a result" };
 
 function die(m: string): never {
@@ -1425,13 +1427,12 @@ function ex_call(f: Fn, n: N, t: Ty): Val {
 }
 
 function call_text(g: Fun, vs: Val[]): string {
-  return `${g.name}(${vs.flatMap((v, i) => {
+  return `${g.name}(${[...g.env ? ["e"] : [], ...vs.flatMap((v, i) => {
     const as = shape(v);
-    return as === "e" ? g.env ? ["e"] : [] : as === "z" || g.spin && i === 1
-      ? []
+    return as === "e" || as === "z" || g.spin && i === 1 ? []
       : v.p === undefined ? [v.n ? v.x! : val(v)]
       : "ix" in v.p ? [v.p.ix] : v.p.pk === "tab" ? [] : [`&${v.p.r}`];
-  }).join(", ")})`;
+  })].join(", ")})`;
 }
 
 // What a function is made anew for: an Env and H itself are no argument (e,
@@ -1628,10 +1629,9 @@ function jumps(n: N, kind: string): number {
     : (n.inner ?? []).reduce((a, x) => a + jumps(x, kind), 0);
 }
 
-// for, while and do: turns counted by a constant (FUEL), the poll (the work
-// loop's own every few tasks, so that an error ends a lane), the test, the
-// body, the step. A body that always leaves is no loop: a switch gives
-// its breaks something to leave.
+// for, while and do: turns counted by a constant (FUEL), the poll, the test,
+// the body, the step. A body that always leaves is no loop: a switch gives its
+// breaks something to leave.
 function st_loop(f: Fn, init: N | undefined, c: N | undefined,
   step: N | undefined, b: N, until?: N): void {
   if (init?.kind !== undefined) {
@@ -1655,7 +1655,6 @@ function st_loop(f: Fn, init: N | undefined, c: N | undefined,
     return;
   }
   const k = name_new(f, "k");
-  const poll = f.name === "c_work_loop" && k === "k_1" ? 15 : 4095;
   const next = (): void => {
     if (step?.kind !== undefined) {
       st_expr(f, step);
@@ -1664,8 +1663,9 @@ function st_loop(f: Fn, init: N | undefined, c: N | undefined,
       nest(f, `if (${not(cond(ex(f, until!)))}) {`, () => emit(f, "break;"));
     }
   };
+  f.env = true;
   nest(f, `for (var ${k} = 0u; ${k} < ${FUEL}u; ${k}++) {`, () => {
-    nest(f, `if ((${k} & ${poll}u) == ${poll}u && spent(${k})) {`, () =>
+    nest(f, `if ((${k} & 63u) == 63u && spent(${k}, e.x)) {`, () =>
       emit(f, "break;"));
     if (again && (step?.kind !== undefined || more === null)) {
       nest(f, `if (${k} != 0u) {`, next);
@@ -1973,8 +1973,8 @@ fn err_post(code: u32) {
   }
 }
 
-fn spent(k: u32) -> bool {
-  if (k == ${FUEL - 1}u) {
+fn spent(k: u32, me: u32) -> bool {
+  if (k == ${FUEL - 1}u || atomicAdd(&M[STAT + me], 1u) == ${FUEL - 1}u) {
     err_post(10u);
   }
   return atomicLoad(&M[ERROR]) != 0u;
@@ -2157,7 +2157,7 @@ fn rfc_last(e: vec2<u32>, t: vec2<u32>) -> vec2<u32> {
 fn late(e: vec2<u32>) {
   for (var k = 0u; k < ${FUEL}u; k++) {
     let full = S[e.x + 19u * LANES];
-    if (full == 0u || ((k & 4095u) == 4095u && spent(k))) {
+    if (full == 0u || ((k & 63u) == 63u && spent(k, e.x))) {
       break;
     }
     let c = countTrailingZeros(full);
@@ -2166,7 +2166,7 @@ fn late(e: vec2<u32>) {
   var r = S[e.x + 16u * LANES];
   S[e.x + 16u * LANES] = 0u;
   for (var k = 0u; k < ${FUEL}u; k++) {
-    if (r == 0u || ((k & 4095u) == 4095u && spent(k))) {
+    if (r == 0u || ((k & 63u) == 63u && spent(k, e.x))) {
       break;
     }
     let next = atomicLoad(&M[2u * r]);
@@ -2482,6 +2482,7 @@ fn one(e: vec2<u32>, t: vec2<u32>, seq: u32, home: u32, grow: bool,
     shed(e, t, grow, q);
     return;
   }
+  atomicStore(&M[STAT + e.x], 0u);
   c_work_loop(e, STAK + 2u * e.x, vec2<u32>(t.x, t.y & 0x7FFFFFFFu), seq);
   let r = ld_S(2u * e.x + 17u * LANES);
   if (all(r == vec2<u32>())) {
@@ -2525,6 +2526,7 @@ fn waves(@builtin(workgroup_id) w: vec3<u32>,
   low = atomicLoad(&M[LOW]);
   marks = arrayLength(&M) - (arrayLength(&M) >> 10u) - 1u;
   calm = atomicLoad(&M[FIRST + 1u]) != 0u || atomicLoad(&M[STOP]) != 0u;
+  atomicStore(&M[STAT + me], 0u);
   late(vec2<u32>(me, (round << 8u) | 255u));
   if (lane == 0u) {
     Ln = vec2<u32>(atomicLoad(&M[TASKS]), atomicLoad(&M[WIDE]));
@@ -2608,8 +2610,8 @@ export function lane(c: string, dir: string, cc: string): Lane {
   const stat = page(HEAD.ROOT / 2 + num("WL_RESW") + 96);
   const at = { ...HEAD, BANK: HEAD.ROOT + 2 * num("WL_RESW"),
     STAT: 2 * stat, STAT_LEN: 2 * num("STAT_LEN"),
-    HEAP: 2 * (stat + page(num("STAT_LEN"))), LANES, QUEUE: OWN * LANES,
-    SIDE_LEN: 2 * QCAP, STAK: OWN * LANES + 4 * QCAP };
+    HEAP: 2 * (stat + page(Math.max(num("STAT_LEN"), LANES / 2))), LANES,
+    QUEUE: OWN * LANES, SIDE_LEN: 2 * QCAP, STAK: OWN * LANES + 4 * QCAP };
   const val = (t: Ty, p?: Ptr): Val => ({ s: "", t, p });
   const env = val({ k: "env" });
   fun_of(u, "work_loop", [env, val(VOID, { pk: "own", ix: "sp" }), val(U64),

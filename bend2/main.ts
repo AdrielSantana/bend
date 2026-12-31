@@ -541,11 +541,11 @@ function cli_build(bin: string, file: string, relaxed: boolean): void {
 // cli_library builds the program as a page's module, <out>.wasm.js and its
 // <out>.wasm, with the emcc of $EMCC or PATH: the runtime as wasm32 with
 // effs/web.c, page.c and the effects' x_web.c; its `!`s as WGSL, which
-// effs/gpu_web.c and web_gpu.js run; and effs/web.js, whose run() a page calls. It builds
-// under a fixed name, so no output name reaches emcc or the module, which
-// finds its .wasm by its own URL. Only musttail calls leave their frame: wasm
-// passes a struct, as Env, by a pointer into it. Loops go through SIMD;
-// straight-line code is slower there.
+// effs/gpu_web.c and web_gpu.js run; and effs/web.js, whose run() a page
+// calls. It builds under a fixed name, so no output name reaches emcc or the
+// module, which finds its .wasm by its own URL. Only musttail calls leave
+// their frame: wasm passes a struct, as Env, by a pointer into it. Loops go
+// through SIMD; straight-line code is slower there.
 function cli_library(book: Bend.Book, out: string): void {
   const effs = path.join(Bend.BEND_DIR, "effs");
   const emcc = process.env.EMCC || "emcc";

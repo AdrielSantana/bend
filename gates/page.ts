@@ -131,6 +131,7 @@ const BANGS: Bang[] = [
     // arrays shared by a fork's leaves, and handed back
     "run/array_fork", "run/array_atomic_fadd", "run/array_redirect_race",
     "run/stencil3d", "reg/spin_array_hold", "run/bang_rounds",
+    "run/bang_loops",
     // every kind of value, there and back
     "run/bang_trees", "run/bang_lists", "run/bang_arrays", "run/bang_atomic",
     // what stays on the device: an array's copy, and Images
@@ -158,6 +159,8 @@ const BANGS: Bang[] = [
     "64MB", "-RTS"),
   bench("mandelbrot", /^bend: .+\nexit 1$/, { "!(18n": "!(2n",
     "  51n": "  U32.to_nat(300000)" }),
+  { file: "tests/run/bang_loops.bend", want: /^bend: a loop .+\nexit 1$/,
+    args: ["100000", "4000"] },
 ];
 
 // What spoils a module: goes before it, on the page and on its workers.

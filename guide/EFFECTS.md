@@ -159,7 +159,8 @@ words stored since travel, and those a `!` stored when the program reads them, s
 an effect's C reads and stores a word by `blk_read` and `blk_write`. An `Image`
 that a `!` made stays there, where `Window.frame` draws it and the next `!` finds
 it, if only `!`s match on one in the program. A loop of more than 2^18 turns in a
-`!` is an error here. If the GPU is lost while the program uses it, `run` throws.
+`!`, or 2^24 of all the loops of one of its leaves, is an error here. If the GPU
+is lost while the program uses it, `run` throws.
 `gpu: "any"`, for a test, takes a software device too, and the first `!` waits
 for the shader.
 
