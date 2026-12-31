@@ -29,6 +29,7 @@ type Seg = {
   lines: string[];
   params: string[];
   ks: Kind[];
+  rs: (string | null)[];
   frame: { pop: number; at: number[] } | null;
   refs: Set<string>;
   tab: number;
@@ -177,18 +178,13 @@ const OPERATIONS: Record<string, Intr> = Object.setPrototypeOf({
   ...tpl_ops("F32.", "sqrt exp log log2 log10 sin cos tan asin acos atan"
     + " sinh cosh tanh floor ceil trunc abs:fabs:abs",
     "f32_rewrap((f32)$o(f32_unbox($0)))", "Math.fround(Math.$o($0))"),
-  ...tpl_ops("F32.", "atan2",
-    "f32_rewrap((f32)$o(f32_unbox($0), f32_unbox($1)))",
-    "Math.fround(Math.$o($0, $1))"),
+  ...tpl_ops("F32.", "atan2:atan2:Math.atan2($0,$1) mod:fmod:$0%$1",
+    "f32_rewrap((f32)$o(f32_unbox($0), f32_unbox($1)))", "Math.fround($o)"),
   // IEEE's pow(1, y) and pow(-1, inf) are 1; JS's Math.pow says NaN
   "F32.pow": {
     C:  "f32_rewrap((f32)pow(f32_unbox($0), f32_unbox($1)))",
     JS: "($0 === 1 || $0 === -1 && Math.abs($1) === Infinity ? 1"
       + " : Math.fround(Math.pow($0, $1)))",
-  },
-  "F32.mod": {
-    C:  "f32_rewrap((f32)fmod(f32_unbox($0), f32_unbox($1)))",
-    JS: "Math.fround($0 % $1)",
   },
   "F32.to_u32": {
     C:  "f32_to_u32($0)",
@@ -729,8 +725,7 @@ function lay_node(k: Name): Lay {
 
 // An open type takes its value's layout.
 function lay_at(A: HTerm | null, v: Val): Lay {
-  return A && memo(FL.ty_opens, ty_key(A), () =>
-    ty_holds(A, { tags: "Var App", not: false })) ? v.lay : lay_of(A);
+  return A && ty_holds(A, { tags: "Var App", not: false }) ? v.lay : lay_of(A);
 }
 
 function lay_eq(a: Lay, b: Lay, seen = new Map<Lay, Lay>()): boolean {
@@ -1156,7 +1151,6 @@ function file_new(book: Bend.Book, js: boolean, web = "") {
     spines: new Map<HTerm, Spine>(),
     ground: new Map<HTerm, boolean>(),
     steps: new Map<string, HTerm>(),
-    ty_opens: new Map<string, boolean>(),
     holds: new Map<string, Lay>(),
     fids: new Set<Name>(),
     effs: new Map<string, [string, string]>(),
@@ -1199,9 +1193,8 @@ function file_book(roots: Name[]): void {
     const tld = tld_of(d);
     // ty_srcs only finds ADTs, and only the C lane reads those
     if (!FL.js) {
-      for (const x of tld?.$ === "ADT" ? tld.c : tld ? [tld] : []) {
-        ty_srcs(x.T);
-      }
+      (tld?.$ === "ADT" ? tld.c : tld ? [tld] : []).forEach((x) =>
+        ty_srcs(x.T));
     }
     if (def_foreign(tld)) {
       effect_src(d, tld);
@@ -1359,6 +1352,7 @@ function seg_new(name: string, ret: Lay, vals: Val[],
   frame: Seg["frame"] = null): Seg {
   return { fid: name && seg_fid(name), def: name, ret, lines: [],
     params: val_words(vals), ks: vals.flatMap((v) => v.lay.ks),
+    rs: vals.flatMap((v) => v.rs),
     frame, refs: new Set(), tab: 0, spin: false, fork: false, native: false };
 }
 
@@ -1597,13 +1591,6 @@ function arr_op(sc: Scope, k: string, el: Lay, args: Val[]): Val {
     }
   }
   return val_new([a, ...old.ws], lay_pack([["Tuple", [BOX, el]]]));
-}
-
-function arr_leaf(sc: Scope, s: string, el: Lay): Val {
-  const got = arr_cells(sc, arr_loc(sc, s), "0", el,
-    `blk_shr(${s}) ? blk_keep(e, $) : e.mem[$]`);
-  file_push(sc, `blk_free(e, ${s});`);
-  return got;
 }
 
 // Bind
@@ -2208,10 +2195,7 @@ function emit_fold(sc: Scope, t: HTerm): HTerm | null {
     const m = term_spine(s);
     if (m.t.$ !== "Ref" || !intr_of(m.t.k)) {
       const b = emit_unfold(sc, m);
-      if (b === null) {
-        return null;
-      }
-      return term_any(b, (y) => {
+      return b === null || term_any(b, (y) => {
         sc.fuel.n--;
         if (y.$ === "App" || y.$ === "Ref") {
           emit_fold(sc, y);
@@ -2245,11 +2229,9 @@ function emit_fold_args(sc: Scope, m: Spine): HTerm[] {
 }
 
 function emit_unfold(sc: Scope, m: Spine): HTerm | null {
-  if (m.t.$ !== "Ref") {
-    return null;
-  }
-  const { h, n } = fun_of(m.t.k);
-  if (h === null || m.all.length !== n || !flat_of(m.t.k)) {
+  const k = m.t.$ === "Ref" ? m.t.k : "";
+  const { h, n } = fun_of(k);
+  if (h === null || m.all.length !== n || !flat_of(k)) {
     return null;
   }
   const fs = emit_fold_args(sc, m);
@@ -2581,9 +2563,14 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
         return [`blk_cls(${sw}) ${leaf ? "==" : "!="} ${lay_arr(el).lgs}`, h,
           () => {
             val_own(u);
-            return leaf ? [arr_leaf(sc, sw, el)] : emit_hold(sc,
-              [0, 1].map((hi) => `blk_half(e, ${sw}, ${hi})`), "h")
-              .map((w) => val_new([w], BOX));
+            if (!leaf) {
+              return emit_hold(sc, [0, 1].map((hi) =>
+                `blk_half(e, ${sw}, ${hi})`), "h").map((w) => val_new([w], BOX));
+            }
+            const got = arr_cells(sc, arr_loc(sc, sw), "0", el,
+              `blk_shr(${sw}) ? blk_keep(e, $) : e.mem[$]`);
+            file_push(sc, `blk_free(e, ${sw});`);
+            return [got];
           }];
       }
       return lay === BOX ? [is(k), h, (al) => node_fields(al, sw, u.rs[0], k,
@@ -2768,9 +2755,9 @@ function c_header(segs: Seg[], clos: string[]): string {
   `#define WL_TABLE ${entries.map((s) => `WL_X(${s.fid})`).join(" ")
     } WL_X(FID_EXIT)`, `#define MAIN_FID ${seg_fid("main")}`,
   `#define BLK_SHR ${Number(fact("type", "Array"))}`,
-  `#define BANG_LENT(f, j) (0${FL.web && [...FL.bangs].flatMap((k) =>
-    fun_of(k).lays.flatMap((l, i) => l.ks.map(() => brw_of(k)[i])).map((b, j) =>
-      b ? ` || (f) == ${seg_fid(k)} && (j) == ${j}` : "")).join("")})`);
+  `#define BANG_LENT(f, j) (0${entries.flatMap((s) => FL.bangs.has(s.def)
+    ? s.rs.map((r, j) => r && ` || f == ${s.fid} && j == ${j}`) : [])
+    .join("")})`);
   return [defs.join("\n"), ...[...FL.tabs].map(([r, i]) =>
     `CONSTV u64 TAB_${i}[] = { ${r} };`)].join("\n\n");
 }
@@ -2844,11 +2831,9 @@ function js_call(sc: Scope, k: Name, args: HTerm[], tail = false): string {
     const v = name_local(sc, "x");
     return `(${v}) => ${f}(${[...exprs, v].join(", ")})`;
   }
-  if (def_foreign(tld) || tail) {
-    return `${f}(${exprs.join(", ")})`;
-  }
-  FL.entries.add(k);
-  return `${name_id("$$", k)}(${exprs.join(", ")})`;
+  const g = def_foreign(tld) || tail ? f
+    : (FL.entries.add(k), name_id("$$", k));
+  return `${g}(${exprs.join(", ")})`;
 }
 
 function js_open(sc: Scope, x: Of<"Let">): HTerm {
@@ -3425,10 +3410,7 @@ static CUfunction gpu_pso;
 static CUdeviceptr gpu_front;
 #endif
 static bool io_gpu;
-static DEV Term*  io_stk;${FL.web && `
-static __thread Term* stk_end;
-static bool gpu_ready(void);
-static void gpu_pass(u64* H);`}
+static DEV Term*  io_stk;${FL.web && "\nstatic __thread Term* stk_end;"}
 
 static const char* CLI_HELP =
   "usage: %s [+RTS options -RTS] [arguments]\n"
@@ -5162,12 +5144,11 @@ static void gpu_pass(u64* H) {
 
 #else
 
-#define gpu_probe() ${FL.web ? "NULL"
-  : `"this binary has no CUDA or Metal GPU support"
-#define gpu_pass(H)`}
+#define gpu_probe() "this binary has no CUDA or Metal GPU support"
 #define gpu_make(p) true
 #define gpu_span()  0
 #define gpu_load(b)
+${FL.web ? "static void gpu_pass(u64* H);" : "#define gpu_pass(H)"}
 
 #endif
 
@@ -5322,7 +5303,7 @@ OUTLINE Term corpus_eval(u64* H, Term t) {
       cube_run(H, false);
       break;
     }
-    if (io_gpu && FID_T[term_aux(t)].bangs${FL.web && " && gpu_ready()"}) {
+    if (io_gpu && FID_T[term_aux(t)].bangs) {
       Term cont = H[tl];
       u32  idx  = (u32)(H[tl + 1] >> 32) & 0xFFFF;
       H[tl]     = TERM_HOLE;

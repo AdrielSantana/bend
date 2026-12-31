@@ -101,11 +101,15 @@ static u64* gpu_setup(bool gpu, long threads, u64 bytes) {
 }
 
 #define corpus_setup gpu_setup
+#undef gpu_probe
+#define gpu_probe() NULL
 
-// Whether this ! goes to the GPU: 0 while its shader compiles, then for good.
+// Whether a ! goes to the GPU: not while its shader compiles, and never more
+// if there will be none.
 static bool gpu_ready(void) {
   static int state;
-  state = state != 0 ? state : gpu_js_state();
+  state  = state != 0 ? state : gpu_js_state();
+  io_gpu = state != 2;
   return state == 1;
 }
 
@@ -303,10 +307,18 @@ static void gpu_up(void) {
   gpu_run_n = 0;
 }
 
-// The bang cube_run hands over, its task alone on ring 0: its arguments go up
-// and the program waits; then it lets go of those the bang owned, but for the
-// block of a u32 array, and the root's words come home.
+// The bang cube_run hands over, its task alone on ring 0. Until the shader is
+// there the cores run it. Else its arguments go up and the program waits; then
+// it lets go of those the bang owned, but for the block of a u32 array, and
+// the root's words come home.
 static void gpu_pass(u64* H) {
+  H[H_FRONT] = 0;
+  if (!gpu_ready()) {
+    pool_open();
+    a32_store(a32_at(H, H_CURSOR), 1);
+    cube_run(H, false);
+    return;
+  }
   Env  e   = { H, ALC[0] };
   u32* get = ring_get(H, 0);
   Term t   = *ring_slot(H, 0, *get) & ~RFC_BIT;
@@ -363,6 +375,5 @@ static void gpu_pass(u64* H) {
       heap_free(e, cls_fit(gpu_own[i].len), gpu_own[i].loc);
     }
   }
-  H[H_FRONT] = 0;
   a32_store_rel(a32_at(H, H_ROOT_DONE), done);
 }
