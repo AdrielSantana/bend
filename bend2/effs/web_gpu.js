@@ -208,18 +208,19 @@ function gpu_lane({ mod, any, tell, turn, draws }) {
       }
     },
     fetch: (ptr, n) => read(dev.createCommandEncoder(), runs(ptr, n)),
-    // Arrays the lanes made, each to its twin, whose word a run has for its
+    // Arrays the lanes made, each to its twin, whose byte a run has for its
     // address: through a buffer, since none is copied into itself.
     move(ptr, n) {
-      const enc = dev.createCommandEncoder();
+      const of = L.atomics ? M : P;
       for (const [, at, len, to] of runs(ptr, n)) {
-        const by = dev.createBuffer({ size: len, usage: GPUBufferUsage.COPY_SRC
+        const enc = dev.createCommandEncoder();
+        const by  = dev.createBuffer({ size: len, usage: GPUBufferUsage.COPY_SRC
           | GPUBufferUsage.COPY_DST });
-        const of = L.atomics ? M : P;
         enc.copyBufferToBuffer(of, at, by, 0, len);
-        enc.copyBufferToBuffer(by, 0, of, 4 * to, len);
+        enc.copyBufferToBuffer(by, 0, of, to, len);
+        dev.queue.submit([enc.finish()]);
+        by.destroy();
       }
-      dev.queue.submit([enc.finish()]);
     },
     // What the last bang left for a round more is freed, before the host lays
     // anything over it.

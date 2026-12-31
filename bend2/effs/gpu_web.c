@@ -68,7 +68,7 @@ GPU_LIST(Term, gpu_pics)
 static u32 gpu_idle, gpu_held;
 
 // What goes up, what comes home, the marks of what a bang stored, and the
-// arrays it made, to copy to their twins (mem is the place there).
+// arrays it made, to copy to their twins (mem is a byte there).
 static GpuRuns gpu_out, gpu_in, gpu_told, gpu_made;
 
 static u64* gpu_far;
@@ -619,7 +619,7 @@ static u64 gpu_block(Env e, Term t) {
   u64 l = heap_alloc(e, cls);
   if (cls >= TWIN_CLS && (gpu_free[cls] != 0 || gpu_fits(2ull << cls))) {
     gpu_send(&gpu_made, at * 2, 2 << cls,
-      (void*)(uintptr_t)(gpu_pair(e, l, cls, true)->at * 2), 0);
+      (void*)((uintptr_t)gpu_pair(e, l, cls, true)->at * 8), 0);
   } else {
     gpu_send(&gpu_in, at * 2, 2 << cls, CORPUS + l, gpu_heap.arr);
   }
