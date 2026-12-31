@@ -234,8 +234,10 @@ function gpu_lane({ mod, any, tell, turn, draws }) {
     // left of the lanes' heap or on a fresh one; the m runs of `told` are the
     // marks it reads. A round is every kernel in turn, and the first, the plan,
     // is what ends the bang: a submit ends on a plan, and the next goes on
-    // after it. The first takes as many rounds as the def's last bang did.
-    // Answers how many of the host's own blocks the lanes let go of.
+    // after it. A def's first submit is a round, and each next one takes twice
+    // as many, or half after one that held the GPU, and the screen, for over
+    // 50 ms; its next bang goes in one if none did. Answers how many of the
+    // host's own blocks the lanes let go of.
     async bang({ lo, hi, low, high, fresh, drop, n, told, m, far }) {
       const at    = (name) => mod.HEAPU32[(far >>> 2) + L[name]];
       const head  = new Uint32Array(fresh ? L.BANK + 6 * 32 : L.ROOT);
@@ -261,20 +263,21 @@ function gpu_lane({ mod, any, tell, turn, draws }) {
       head.set([lo, hi], L.FIRST);
       dev.queue.writeBuffer(M, 0, head);
       dev.queue.writeBuffer(S, 4 * (L.QUEUE + L.SIDE_LEN), drops);
-      let turns = [plan];
-      for (let k = rounds.get(hi) ?? 4;; k *= 2) {
-        for (let i = 0; i < Math.min(k, 64); i += 1) {
+      let turns = [plan], k = rounds.get(hi) ?? 1, slow = false;
+      do {
+        for (let i = 0; i < k; i += 1) {
           turns.push(...rest, plan);
         }
+        const since = performance.now();
         await read(encode(turns), [[M, 0, 4 * L.ROOT, far], [P, 4 * L.ROOT,
           8 * L.resw, far + 4 * L.ROOT], ...marks]);
-        if (at("STOP") !== 0) {
-          break;
-        }
+        const over = performance.now() - since > 50;
+        slow ||= over;
+        k     = over ? Math.ceil(k / 2) : slow ? k : Math.min(2 * k, 64);
         turns = [];
-      }
+      } while (at("STOP") === 0);
       late  = at("LATE") !== 0;
-      rounds.set(hi, Math.max(1, at("ROUND") - count));
+      rounds.set(hi, slow ? k : Math.min(at("ROUND") - count, 64));
       count = at("ROUND");
       return at("GONE");
     },
