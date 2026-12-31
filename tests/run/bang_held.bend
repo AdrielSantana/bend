@@ -1,8 +1,10 @@
-# An Image that a page's program holds and never touches, while each turn gives
-# a `!` a tree of the cores' that goes into the next Image whole: what the
-# cores laid on the device is not theirs to use again while the held one is
-# there, so with `40 +RTS --gpu 24MB` the heap starts anew on the way, and both
-# Images must go over to it.
+# An Image that a page's program holds and never touches while the device's heap
+# fills by its two ends, so with `40 +RTS --gpu 24MB` it starts anew on the way
+# and what is held must go over. In the first line each turn gives a `!` a tree
+# of the cores' that goes into the next Image whole: what the cores laid on the
+# device is not theirs to use again while the held one is there. In the second
+# each turn makes an Image and drops it: what a lane frees is its own to use
+# again, so the lanes' end grows though nothing more is held.
 import Base
 
 def seq(+d: Nat, +x: U32) -> Image:
@@ -55,6 +57,24 @@ def turns(n: Nat, +x: U32, held: Image, k: Image) -> U32:
     case 1n+m:
       turns(m, (x + 1 : U32), held, wrap!(x, seq(7n, x), cut!(3n, k)))
 
+def paint(+d: Nat, +x: U32) -> Image:
+  match d:
+    case 0n:
+      Pix{x}
+    case 1n+p:
+      a b c e = paint(p, (x * 5 : U32)) paint(p, (x + 1 : U32)) paint(p, (x + 2 : U32)) paint(p, (x + 3 : U32))
+      Qua{a, b, c, e}
+
+def twice(+x: U32, +i: Image) -> U32:
+  (sum!(8n, cut!(2n, i)) + sum!(9n, i) * x : U32)
+
+def dropped(n: Nat, +x: U32, held: Image, h: U32) -> U32:
+  match n:
+    case 0n:
+      (sum!(9n, held) + h : U32)
+    case 1n+m:
+      dropped(m, (x + 1 : U32), held, (h * 31 + twice(x, Qua{paint!(7n, x), Pix{x}, Pix{1}, Pix{2}}) : U32))
+
 def asked(xs: List<String>) -> Nat:
   match xs:
     case Con{program, Con{n, rest}}:
@@ -65,6 +85,9 @@ def asked(xs: List<String>) -> Nat:
 def main() -> IO(Unit):
   do IO<Unit>:
     xs : List<String> <- IO.args()
-    IO.print(U32.show(turns(asked(xs), 1, wrap!(9, seq(3n, 5), Pix{1}), Pix{0})))
+    +n : Nat = asked(xs)
+    IO.print(U32.show(turns(n, 1, wrap!(9, seq(3n, 5), Pix{1}), Pix{0})))
+    IO.print(U32.show(dropped(n, 1, wrap!(9, seq(3n, 5), Pix{1}), 0)))
 
 #|2380422191
+#|118572714

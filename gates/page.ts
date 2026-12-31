@@ -134,7 +134,7 @@ const BANGS: Bang[] = [
     // every kind of value, there and back
     "run/bang_trees", "run/bang_lists", "run/bang_arrays", "run/bang_atomic",
     // what stays on the device: an array's copy, and Images
-    "run/bang_twin", "run/bang_handle", "run/bang_image"]
+    "run/bang_twin", "run/bang_ends", "run/bang_handle", "run/bang_image"]
     .map((name) => ({ file: "tests/" + name + ".bend" })),
   bench("hashmap", "4206244792", { "  11n": "  2n", "(16384)": "(256)" }),
   // trees that one `!` returns and the next takes, or the host opens
@@ -144,15 +144,14 @@ const BANGS: Bang[] = [
   bench("mandelbrot", "887240761", { "!(18n": "!(2n", "  51n": "  7n" }),
   bench("queens", "774553824", { "!(17n": "!(10n", "  17\n": "  5\n",
     "11730": "625" }),
-  { file: "tests/run/bang_twin.bend", want: "1193166872", small: {
-    "Array.set(U32, a, x, 5)":
-      "Array.set.fin(U32, Array.atomic.add(a, x, 5))" } },
+  { file: "tests/run/bang_twin.bend", want: "185269033", small: {
+    "Array.atomic.add(": "Array.swap(U32, " } },
   // trees of some 150 KB a round, which a leak would fill the heap with
   { file: "tests/run/bang_rounds.bend", want: "4092495960",
     small: { "(y % 9 : U32)": "(12 + y % 3 : U32)" },
     args: ["300", "+RTS", "--gpu", "32MB", "-RTS"] },
-  // an Image held while the cores fill their end of the heap
-  { file: "tests/run/bang_held.bend", want: "363973067",
+  // an Image held while each end of the heap fills
+  { file: "tests/run/bang_held.bend", want: "363973067\n2847433188",
     args: ["40", "+RTS", "--gpu", "24MB", "-RTS"] },
   // a tree past the heap, and a leaf that loops past the lane's bound
   bench("merkle", /^bend: out of memory: .+\nexit 1$/, {}, "+RTS", "--gpu",
