@@ -6,7 +6,8 @@
 // that stay there. GPU, defined before this text, is what wgsl.ts made of the
 // program: the kernels' text, their tables and a layout, whose places count
 // u32 words; null for a program with no `!`. Of the corpus M holds what the
-// kernels change by atomics, P the rest and S the lanes' own.
+// kernels change by atomics, P the rest and S the lanes' own. E is the error's
+// word alone: a lane that goes on after one may store anywhere in the others.
 
 // What the page's 4 GiB have left for gpu_far, the pool's stacks apart.
 const ROOM = 1440 * 2 ** 20;
@@ -51,7 +52,8 @@ fn one(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
 
 // What binds the kernels' buffers on a device, and what has them compiled.
 function gpu_kernels(dev) {
-  const types  = ["storage", "read-only-storage", "storage", "storage"];
+  const types  = ["storage", "read-only-storage", "storage", "storage",
+    "storage"];
   const bind   = dev.createBindGroupLayout({ entries: types.map((type, binding) =>
     ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })) });
   const layout = dev.createPipelineLayout({ bindGroupLayouts: [bind] });
@@ -85,7 +87,7 @@ function gpu_lane({ mod, any, tell, turn, draws, warmed }) {
   const L      = GPU?.layout;
   const rounds = new Map();
   let state = 0, where = "", bad = null, count = 0, pages = 0, late = false, opened;
-  let dev, M, P, Q, S, back, group, sheet, kernels, brush, canvases;
+  let dev, E, M, P, Q, S, back, group, sheet, kernels, brush, canvases;
 
   // The adapter, the device and its buffers, then the shader's compiling,
   // which is not waited for: `opened` ends with it.
@@ -119,10 +121,11 @@ function gpu_lane({ mod, any, tell, turn, draws, warmed }) {
     const T = buffer(GPU.tab.length);
     [M, P]  = [buffer(size / 4), buffer(size / 4)];
     S       = buffer(L.S + (kb >> 10) * L.ROW);
+    E       = buffer(1);
     dev.queue.writeBuffer(T, 0, new Uint32Array(GPU.tab));
     dev.queue.writeBuffer(P, 8 * at, mod.HEAPU32, stat / 4, 2 * len);
     const { bind, make } = gpu_kernels(dev);
-    group = dev.createBindGroup({ layout: bind, entries: [M, T, P, S]
+    group = dev.createBindGroup({ layout: bind, entries: [M, T, P, S, E]
       .map((buffer, binding) => ({ binding, resource: { buffer } })) });
     opened = Promise.all([draws && easel(), warmed.then(make)]).then((all) => {
       if (bad) {
@@ -277,27 +280,33 @@ function gpu_lane({ mod, any, tell, turn, draws, warmed }) {
       dev.queue.submit([clear.finish()]);
       for (const [name, x] of Object.entries({ CAP: pages, SIDE: 0, QUEUED: n,
         HELD: drops.filter((x, i) => i % 2 && x >>> 31).length, TASKS: 0,
-        STOP: 0, ROUND: count, LOW: low, HIGH: high, GONE: 0, DONE: 0,
-        ERROR: 0 })) {
+        STOP: 0, ROUND: count, LOW: low, HIGH: high, GONE: 0, DONE: 0 })) {
         head[L[name]] = x;
       }
       head.set([lo, hi], L.FIRST);
       dev.queue.writeBuffer(M, 0, head);
+      dev.queue.writeBuffer(E, 0, new Uint32Array(1));
       dev.queue.writeBuffer(S, 4 * (L.QUEUE + L.SIDE_LEN), drops);
-      let turns = [plan], k = rounds.get(hi) ?? 1, slow = false;
+      let turns = [plan], k = rounds.get(hi) ?? 1, slow = false, sent = 1;
       do {
         for (let i = 0; i < k; i += 1) {
           turns.push(...rest, plan);
         }
         const since = performance.now();
-        await read(encode(turns), [[M, 0, 4 * L.ROOT, far], [P, 4 * L.ROOT,
-          8 * L.resw, far + 4 * L.ROOT], ...marks]);
+        sent += k;
+        await read(encode(turns), [[M, 0, 4 * L.ROOT, far], [E, 0, 4,
+          far + 4 * L.ERROR], [P, 4 * L.ROOT, 8 * L.resw, far + 4 * L.ROOT],
+          ...marks]);
         const over = performance.now() - since > 50;
         slow ||= over;
         k     = over ? Math.ceil(k / 2) : slow ? k : Math.min(2 * k, 64);
         turns = [];
       } while (at("STOP") === 0);
       late  = at("LATE") !== 0;
+      if (at("ERROR") !== 0) {
+        count += sent;
+        return 0;
+      }
       rounds.set(hi, slow ? k : Math.min(at("ROUND") - count, 64));
       count = at("ROUND");
       return at("GONE");

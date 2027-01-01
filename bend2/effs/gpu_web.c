@@ -501,6 +501,12 @@ static u64 gpu_array(Env e, Term t, GpuWhose of, bool cell) {
   return w->at;
 }
 
+// Whether more is laid. With no room left it is not, but if the program holds an
+// Image there the rest is looked through, until that is met or not.
+static bool gpu_lays(void) {
+  return !gpu_tight || (gpu_held != 0 && !gpu_met);
+}
+
 // What was laid does not go up: the arrays' words that were to are marked again.
 static void gpu_unlay(void) {
   for (; gpu_out.n != 0; gpu_out.n -= 1) {
@@ -520,7 +526,7 @@ static void gpu_unlay(void) {
 // then all is here as it was.
 static bool gpu_up(Env e, bool over) {
   gpu_cells_n = 0;
-  while (gpu_job_n != 0 && !gpu_tight) {
+  while (gpu_job_n != 0 && gpu_lays()) {
     GpuJob j = gpu_job[--gpu_job_n];
     Term   t;
     if (term_rfc(j.t)) {
@@ -530,8 +536,9 @@ static bool gpu_up(Env e, bool over) {
     } else {
       u64 len = gpu_len(j.t);
       t       = gpu_term(j.t, gpu_node(e, len, j.of));
-      for (u64 i = 0; i < len && !gpu_tight; i += 1) {
-        gpu_lay(CORPUS + term_loc(j.t) + i, term_loc(t) + i, j.of);
+      for (u64 i = 0; i < len && gpu_lays(); i += 1) {
+        gpu_lay(CORPUS + term_loc(j.t) + i, term_loc(t) + (gpu_tight ? 0 : i),
+          j.of);
       }
       gpu_copy |= j.of == GPU_COPY && gpu_pic(j.t);
     }
@@ -860,9 +867,10 @@ static void gpu_cores(u64* H) {
 }
 
 // The errors that are a limit of the lanes', not the program's: the queue, the
-// heap, a stack, a loop. The cores then run the bang anew, whose arguments the
-// program still has.
-#define GPU_OVER (1u << ERR_RING | 1u << ERR_HEAP | 1u << ERR_DEEP | 1u << 10)
+// heap, a function they do not have, a stack, a loop. The cores then run the bang
+// anew, whose arguments the program still has.
+#define GPU_OVER (1u << ERR_RING | 1u << ERR_HEAP | 1u << ERR_FIDS \
+  | 1u << ERR_DEEP | 1u << 10)
 
 // What is known of a def's bangs: nothing yet, that one ended on the device, or
 // that one passed a limit there. Before one of the first kind what is old comes
@@ -870,9 +878,11 @@ static void gpu_cores(u64* H) {
 static enum { GPU_NEW, GPU_FINE, GPU_PAST } gpu_def[1u << 16];
 
 static void gpu_yield(u64* H, u32 fid, u32 ec) {
+  if (gpu_def[fid] != GPU_PAST) {
+    gpu_js_over(ec);
+  }
   gpu_def[fid]     = GPU_PAST;
   *ring_get(H, 0) -= 1;
-  gpu_js_over(ec);
   gpu_cores(H);
 }
 
@@ -941,7 +951,7 @@ static void gpu_pass(u64* H) {
   if (ec != 0) {
     err_post(H, ec);
   }
-  gpu_def[fid] = GPU_FINE;
+  gpu_def[fid] = gpu_def[fid] == GPU_PAST ? GPU_PAST : GPU_FINE;
   gpu_drop_n  -= n;
   gpu_used    = gpu_word((u32)gpu_far[H_BUMP]);
   gpu_first   = gpu_anew ? gpu_used : gpu_first;

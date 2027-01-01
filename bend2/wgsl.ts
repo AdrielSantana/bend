@@ -188,13 +188,14 @@ const ROW = 2 * LANES;
 // From LOW on the heap is the host's: the bang's arguments up to HIGH, of
 // which GONE were freed, and the arrays that stay. FIRST is the bang's task,
 // two words, 0 once it is queued. LATE says the last round left cells for one
-// more (rfc_last).
+// more (rfc_last). ERROR is the host's place for what E says.
 const HEAD = { BUMP: 0, CAP: 2, SIDE: 4, SIDES: 6, QUEUED: 8, HELD: 10,
   WIDE: 11, TASKS: 12, STOP: 14, ROUND: 16, LOW: 18, HIGH: 19, GONE: 20,
   FIRST: 22, LATE: 24, DONE: 64, ERROR: 96, ROOT: 128 };
 
 const ERRORS = { 1: "more tasks than the GPU's queue holds",
-  3: "more than the GPU's heap holds", 7: "a recursion too deep for the GPU",
+  3: "more than the GPU's heap holds",
+  4: "a function the GPU does not hold", 7: "a recursion too deep for the GPU",
   10: "a loop on the GPU passed 2^18 turns, or a task's loops 2^24",
   11: "frontier drained without a result" };
 
@@ -1970,8 +1971,8 @@ fn mv(i: u32, j: u32) {
 }
 ` : ""}
 fn err_post(code: u32) {
-  if (atomicLoad(&M[ERROR]) == 0u) {
-    atomicStore(&M[ERROR], code);
+  if (atomicLoad(&E[0]) == 0u) {
+    atomicStore(&E[0], code);
   }
 }
 
@@ -1979,7 +1980,7 @@ fn spent(k: u32, me: u32) -> bool {
   if (k == ${FUEL - 1}u || atomicAdd(&M[STAT + me], 1u) == ${FUEL - 1}u) {
     err_post(10u);
   }
-  return atomicLoad(&M[ERROR]) != 0u;
+  return atomicLoad(&E[0]) != 0u;
 }
 
 fn atomicCAS(i: u32, x: u32, v: u32) -> u32 {
@@ -2392,7 +2393,7 @@ fn plan() {
     atomicStore(&M[FIRST + 1u], 0u);
     n = 1u;
   }
-  if (n == 0u || done || atomicLoad(&M[ERROR]) != 0u) {
+  if (n == 0u || done || atomicLoad(&E[0]) != 0u) {
     if (!done) {
       err_post(11u);
     }
@@ -2572,7 +2573,7 @@ fn waves(@builtin(workgroup_id) w: vec3<u32>,
     let hold = grow && !run && m - forks < ${GROUP}u;
     let flush = (run && narrow) || wave == 255u;
     let e = vec2<u32>(me, (round << 8u) | wave);
-    let dead = atomicLoad(&M[ERROR]) != 0u;
+    let dead = atomicLoad(&E[0]) != 0u;
     for (var k = 0u; k < ${Math.ceil(CAP / GROUP)}u; k++) {
       let i = lane + ${GROUP}u * k;
       if (i >= m || dead) {
@@ -2632,7 +2633,7 @@ export function lane(c: string, dir: string, cc: string): Lane {
   reach(own.replace(/fn c_\w+/g, ""));
   const text = `${["read_write> M: array<atomic<u32>>",
     `read> TAB: array<u32, ${u.tab.length}>`, "read_write> P: array<u32>",
-    "read_write> S: array<u32>"].map((b, i) =>
+    "read_write> S: array<u32>", "read_write> E: array<atomic<u32>, 1>"].map((b, i) =>
     `@group(0) @binding(${i}) var<storage, ${b};\n`).join("")}${Object.entries(at).map(([k, v]) => `const ${k} = ${v}u;`).join("\n")}
 ${own}${[...live].map((f) => fns.get(f)).join("\n")}`;
   return { text, tab: u.tab, layout: { ...at, S: at.STAK, ROW, QCAP,

@@ -139,7 +139,7 @@ const BANGS: Bang[] = [
     "run/bang_twin", "run/bang_ends", "run/bang_handle", "run/bang_image",
     "run/bang_lent",
     // what the device gives up on, for the cores
-    "run/bang_over", "run/bang_after"]
+    "run/bang_over", "run/bang_after", "run/bang_past"]
     .map((name) => ({ file: "tests/" + name + ".bend" })),
   bench("hashmap", "4206244792", { "  11n": "  2n", "(16384)": "(256)" }),
   // trees that one `!` returns and the next takes, or the host opens
@@ -164,8 +164,10 @@ const BANGS: Bang[] = [
     "  51n": "  U32.to_nat(300000)" }),
   { file: "tests/run/bang_loops.bend", want: "1513690156",
     args: ["100000", "4000"] },
-  { file: "tests/run/bang_tight.bend",
-    args: ["+RTS", "--gpu", "24MB", "-RTS"] },
+  ...["tight", "late", "unsaid"].map((name) => ({ args: ["+RTS", "--gpu",
+    "24MB", "-RTS"], file: "tests/run/bang_" + name + ".bend" })),
+  { file: "tests/run/bang_late.bend", want: /^bend: out of memory.+\nexit 1$/,
+    args: ["row", "+RTS", "--gpu", "24MB", "-RTS"] },
   { file: "tests/run/bang_stray.bend",
     args: ["+RTS", "--gpu", "32MB", "-RTS"] },
   { file: "tests/run/bang_stray.bend",
