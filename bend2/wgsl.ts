@@ -72,10 +72,9 @@ type Stm = { line: string } | Blk | { slot: number; wide: string;
 type Blk = { open: string; kids: Stm[]; alt?: Stm[] };
 
 // A function as emitted: what it returns, and of each result of a spin's
-// (o in the C), or of the value returned, whether its high word is 0; and
-// whether it takes the Env and holds a loop.
-type Fun = { name: string; spin: boolean; env: boolean; loops: boolean;
-  res: Res[]; text: string };
+// (o in the C), or of the value returned, whether its high word is 0.
+type Fun = { name: string; spin: boolean; env: boolean; res: Res[];
+  text: string };
 
 type Unit = {
   tds: Map<string, N>;
@@ -106,7 +105,6 @@ type Fn = {
   res: Res[];
   spin?: string;
   env: boolean;
-  loops: boolean;
   given: Map<string, number>;
   some: Set<string>;
 };
@@ -166,15 +164,18 @@ const PRELUDE = [
     || m === "atan2" || m === "fmod" ? ", float" : ""});`),
 ].join("\n") + "\n";
 
-// The turns a loop may take, and how many times 64 all those of a task: past
-// them its lane posts error 10. Every 64 a loop asks whether the bang is over
-// and adds to its lane's count, in M's words where P has the program's
-// constants; one that holds another, whose turns may be too few to be counted,
-// does every 16, as if each were 16. A dispatch that does not end holds the GPU and the screen with it,
-// and Tint adds a count of 64 bits to a loop not bounded by a constant. The
-// count is no private variable, and spent takes the lane: a private one that is
-// not the entry's alone made Metal inline thrice the code of a large kernel.
+// The turns a loop may take, and all those of a task, in 64s: past them its
+// lane posts error 10. Every 64 a loop asks whether the bang is over and adds
+// to its lane's count, in M's words where P has the program's constants. A
+// loop in another begins at a phase that the other's turn gives (an Env's z):
+// from 0, one of fewer than 64 turns would never ask. A dispatch that does not
+// end holds the GPU and the screen with it, and Tint adds a count of 64 bits
+// to a loop not bounded by a constant. The count is no private variable, and
+// spent takes the lane: a private one that is not the entry's alone made Metal
+// inline thrice the code of a large kernel.
 const FUEL = 1 << 18;
+const TASK = 1 << 16;
+const INNER = (k: string): string => `Env(e.xy, (${k} * 37u) & 63u)`;
 
 // Lanes, lanes a group, a page's u64 words, the tasks a half of the queue
 // holds, a lane's words in S before its stack: eight free lists' heads and
@@ -199,7 +200,7 @@ const HEAD = { BUMP: 0, CAP: 2, SIDE: 4, SIDES: 6, QUEUED: 8, HELD: 10,
 const ERRORS = { 1: "more tasks than the GPU's queue holds",
   3: "more than the GPU's heap holds",
   4: "a function the GPU does not hold", 7: "a recursion too deep for the GPU",
-  10: "a loop on the GPU passed 2^18 turns, or a task's loops 2^24",
+  10: "a loop on the GPU passed 2^18 turns, or a task's loops 2^22",
   11: "frontier drained without a result" };
 
 function die(m: string): never {
@@ -1430,7 +1431,6 @@ function ex_call(f: Fn, n: N, t: Ty): Val {
   }
   const g = fun_of(f.u, name, vs);
   f.env ||= g.env;
-  f.loops ||= g.loops;
   return given(call_text(g, vs), wide(t) && !g.spin && g.res[0].low);
 }
 
@@ -1611,7 +1611,6 @@ function st_if(f: Fn, n: N): void {
     ? { kind: "IntegerLiteral", value: "0", type: { qualType: "int" } } : x));
   const g = fun_of(f.u, callee(call), vs);
   f.env ||= g.env;
-  f.loops ||= g.loops;
   l.out = g.res.map((r, j) => {
     if (typeof r.from !== "number") {
       f.sets.has(`${l.id}:${j}`) || f.fixed.add(field(l.name, g.res, j));
@@ -1673,12 +1672,13 @@ function st_loop(f: Fn, init: N | undefined, c: N | undefined,
     }
   };
   f.env = true;
-  f.loops = false;
-  nest(f, `for (var ${k} = 0u; ${k} < ${FUEL}u; ${k}++) {`, () => {
-    const ask = nest(f, "", () => emit(f, "break;"));
+  nest(f, `for (var ${k} = e.z; ${k} < ${FUEL}u; ${k}++) {`, () => {
+    nest(f, `if ((${k} & 63u) == 63u && spent(${k}, e.x)) {`, () =>
+      emit(f, "break;"));
     if (again && (step?.kind !== undefined || more === null)) {
-      nest(f, `if (${k} != 0u) {`, next);
+      nest(f, `if (${k} != e.z) {`, next);
     }
+    emit(f, `let e = ${INNER(k)};`);
     if (test === null) {
       choose(f, not(cond(ex(f, c!))), () => emit(f, "break;"));
     }
@@ -1686,10 +1686,7 @@ function st_loop(f: Fn, init: N | undefined, c: N | undefined,
     if (!again && !leaves(f.out)) {
       next();
     }
-    ask.open = f.loops ? `if ((${k} & 15u) == 15u && spent(${k}, e.x, 4u)) {`
-      : `if ((${k} & 63u) == 63u && spent(${k}, e.x, 1u)) {`;
   });
-  f.loops = true;
 }
 
 // Does a statement of these leave a switch around them?
@@ -1838,7 +1835,7 @@ function fn_emit(u: Unit, name: string, d: N, vs: Val[], spin: boolean,
   const f: Fn = { u, out: [], locals: new Map(), names: new Map(), tmp: 0, ret,
     name, sets: new Set(), outs: new Set(), fixed: new Set(), wide: both,
     res: Array.from(Array(spin ? slots_of(b, o!) : 1), () => ({ low: true })),
-    spin: o, env: false, loops: false, given: new Map(), some: new Set() };
+    spin: o, env: false, given: new Map(), some: new Set() };
   sets_of(b, f.sets, f.outs);
   const params = ps.flatMap((p, i) => fn_param(f, p, vs[i], i));
   body(f, b);
@@ -1853,11 +1850,11 @@ function fn_emit(u: Unit, name: string, d: N, vs: Val[], spin: boolean,
     emit(f, `return ${spin ? "o" : type + "()"};`);
   }
   if (f.env) {
-    params.unshift("e: vec2<u32>");
+    params.unshift("e: Env");
   }
   const fields = f.res.flatMap((r, j) => rs.includes(r) ? [`r${j}: ${
     ty_wgsl(U64, r.low)}`] : []);
-  return { name, spin, env: f.env, loops: f.loops, res: f.res, text: `${spin && rs.length > 1
+  return { name, spin, env: f.env, res: f.res, text: `${spin && rs.length > 1
     ? `struct ${type} { ${fields.join(", ")} }\n` : ""}fn ${name}(${
     params.join(", ")})${type === "" ? "" : " -> " + type} {\n${spin
     && type !== "" ? `  var o: ${type};\n` : ""}${render(f, f.out, "  ")
@@ -1927,6 +1924,9 @@ function fn_param(f: Fn, p: N, v: Val, i: number): string[] {
 // through the cell's words in M, which no reader looks at. When no task runs,
 // before the first and after the last, none reads: it is calm.
 const HELPERS = (atomics: boolean) => String.raw`
+// The lane, the round and wave it is at, and where a loop's count begins.
+alias Env = vec3<u32>;
+
 var<private> low: u32;
 var<private> marks: u32;
 var<private> calm: bool;
@@ -1985,8 +1985,8 @@ fn err_post(code: u32) {
   }
 }
 
-fn spent(k: u32, me: u32, n: u32) -> bool {
-  if (k == ${FUEL - 1}u || atomicAdd(&M[STAT + me], n) >= ${FUEL - 1}u) {
+fn spent(k: u32, me: u32) -> bool {
+  if (k == ${FUEL - 1}u || atomicAdd(&M[STAT + me], 1u) == ${TASK - 1}u) {
     err_post(10u);
   }
   return atomicLoad(&E[0]) != 0u;
@@ -2007,7 +2007,7 @@ fn stk_full(i: u32) -> bool {
   return i >= arrayLength(&S);
 }
 
-fn lane_out(e: vec2<u32>, t: vec2<u32>) {
+fn lane_out(e: Env, t: vec2<u32>) {
   st_S(2u * e.x + 17u * LANES, t);
 }
 
@@ -2056,13 +2056,13 @@ fn bank_pop(c: u32) -> u32 {
   return 0u;
 }
 
-fn full_put(e: vec2<u32>, c: u32, h: u32) {
+fn full_put(e: Env, c: u32, h: u32) {
   P[2u * h + 1u] = S[e.x + (20u + c) * LANES];
   S[e.x + (20u + c) * LANES] = h;
   S[e.x + 19u * LANES] = S[e.x + 19u * LANES] | (1u << c);
 }
 
-fn full_take(e: vec2<u32>, c: u32) -> u32 {
+fn full_take(e: Env, c: u32) -> u32 {
   let h = S[e.x + (20u + c) * LANES];
   if (h != 0u) {
     let next = P[2u * h + 1u];
@@ -2074,7 +2074,7 @@ fn full_take(e: vec2<u32>, c: u32) -> u32 {
   return h;
 }
 
-fn heap_miss(e: vec2<u32>, c: u32) -> u32 {
+fn heap_miss(e: Env, c: u32) -> u32 {
   var h = full_take(e, c);
   if (h == 0u) {
     h = bank_pop(c);
@@ -2102,7 +2102,7 @@ fn heap_miss(e: vec2<u32>, c: u32) -> u32 {
   return h;
 }
 
-fn heap_alloc(e: vec2<u32>, c: u32) -> u32 {
+fn heap_alloc(e: Env, c: u32) -> u32 {
   if (c < 8u) {
     let h = S[e.x + c * LANES];
     if (h != 0u) {
@@ -2114,7 +2114,7 @@ fn heap_alloc(e: vec2<u32>, c: u32) -> u32 {
   return heap_miss(e, c);
 }
 
-fn heap_free(e: vec2<u32>, c: u32, h: u32) {
+fn heap_free(e: Env, c: u32, h: u32) {
   if (h >= low) {
     if (h < atomicLoad(&M[HIGH])) {
       atomicAdd(&M[GONE], 1u);
@@ -2137,7 +2137,7 @@ fn heap_free(e: vec2<u32>, c: u32, h: u32) {
   S[e.x + (c + 8u) * LANES] = n + 1u;
 }
 
-fn rfc_wrap(e: vec2<u32>, t: vec2<u32>, n: u32) -> vec2<u32> {
+fn rfc_wrap(e: Env, t: vec2<u32>, n: u32) -> vec2<u32> {
   let tag = (t.y >> 24u) & 127u;
   if (tag == 3u || tag == 5u) {
     err_post(6u);
@@ -2150,7 +2150,7 @@ fn rfc_wrap(e: vec2<u32>, t: vec2<u32>, n: u32) -> vec2<u32> {
   return vec2<u32>(r, t.y | 0x80000000u);
 }
 
-fn rfc_last(e: vec2<u32>, t: vec2<u32>) -> vec2<u32> {
+fn rfc_last(e: Env, t: vec2<u32>) -> vec2<u32> {
   let r = 2u * t.x;
   if (!calm && atomicLoad(&M[r + 1u]) != e.y) {
     atomicStore(&M[r], S[e.x + 16u * LANES]);
@@ -2166,10 +2166,10 @@ fn rfc_last(e: vec2<u32>, t: vec2<u32>) -> vec2<u32> {
 
 // What a lane does first: it gives its full lists, and drops the shared
 // nodes it was the last to own.
-fn late(e: vec2<u32>) {
+fn late(e: Env) {
   for (var k = 0u; k < ${FUEL}u; k++) {
     let full = S[e.x + 19u * LANES];
-    if (full == 0u || ((k & 63u) == 63u && spent(k, e.x, 1u))) {
+    if (full == 0u || ((k & 63u) == 63u && spent(k, e.x))) {
       break;
     }
     let c = countTrailingZeros(full);
@@ -2178,14 +2178,14 @@ fn late(e: vec2<u32>) {
   var r = S[e.x + 16u * LANES];
   S[e.x + 16u * LANES] = 0u;
   for (var k = 0u; k < ${FUEL}u; k++) {
-    if (r == 0u || ((k & 63u) == 63u && spent(k, e.x, 1u))) {
+    if (r == 0u || ((k & 63u) == 63u && spent(k, e.x))) {
       break;
     }
     let next = atomicLoad(&M[2u * r]);
     let t = vec2<u32>(r, atomicLoad(&M[2u * r + 1u]));
     let loc = term_peek(t);
     heap_free(e, 0u, r);
-    c_term_drop(e, vec2<u32>(loc, t.y & 0x7FFFFFFFu));
+    c_term_drop(${INNER("k")}, vec2<u32>(loc, t.y & 0x7FFFFFFFu));
     r = next;
   }
 }
@@ -2463,7 +2463,7 @@ fn lpush(q: u32, t: vec2<u32>) {
 // waits as a task that cannot fork does, or of an Image, whose cell, if it
 // has one, is told by the bit under that one. While its group grows an Image
 // gives way to its parts.
-fn shed(e: vec2<u32>, t: vec2<u32>, grow: bool, q: u32) {
+fn shed(e: Env, t: vec2<u32>, grow: bool, q: u32) {
   if (((t.y >> 24u) & 63u) == 1u) {
     atomicAdd(&M[2u * t.x], 1u);
     return;
@@ -2488,7 +2488,7 @@ fn shed(e: vec2<u32>, t: vec2<u32>, grow: bool, q: u32) {
   heap_free(e, 2u, x.x);
 }
 
-fn one(e: vec2<u32>, t: vec2<u32>, seq: u32, home: u32, grow: bool,
+fn one(e: Env, t: vec2<u32>, seq: u32, home: u32, grow: bool,
   narrow: bool, q: u32) {
   if (((t.y >> 24u) & 63u) != 5u) {
     shed(e, t, grow, q);
@@ -2539,7 +2539,7 @@ fn waves(@builtin(workgroup_id) w: vec3<u32>,
   marks = arrayLength(&M) - (arrayLength(&M) >> 10u) - 1u;
   calm = atomicLoad(&M[FIRST + 1u]) != 0u || atomicLoad(&M[STOP]) != 0u;
   atomicStore(&M[STAT + me], 0u);
-  late(vec2<u32>(me, (round << 8u) | 255u));
+  late(Env(me, (round << 8u) | 255u, 0u));
   if (lane == 0u) {
     Ln = vec2<u32>(atomicLoad(&M[TASKS]), atomicLoad(&M[WIDE]));
   }
@@ -2581,7 +2581,7 @@ fn waves(@builtin(workgroup_id) w: vec3<u32>,
     let run = grow && (forks == 0u || forks >= ${GROUP}u);
     let hold = grow && !run && m - forks < ${GROUP}u;
     let flush = (run && narrow) || wave == 255u;
-    let e = vec2<u32>(me, (round << 8u) | wave);
+    let e = Env(me, (round << 8u) | wave, 0u);
     let dead = atomicLoad(&E[0]) != 0u;
     for (var k = 0u; k < ${Math.ceil(CAP / GROUP)}u; k++) {
       let i = lane + ${GROUP}u * k;
@@ -2642,8 +2642,8 @@ export function lane(c: string, dir: string, cc: string): Lane {
   reach(own.replace(/fn c_\w+/g, ""));
   const text = `${["read_write> M: array<atomic<u32>>",
     `read> TAB: array<u32, ${u.tab.length}>`, "read_write> P: array<u32>",
-    "read_write> S: array<u32>", "read_write> E: array<atomic<u32>, 1>"].map((b, i) =>
-    `@group(0) @binding(${i}) var<storage, ${b};\n`).join("")}${Object.entries(at).map(([k, v]) => `const ${k} = ${v}u;`).join("\n")}
+    "read_write> S: array<u32>",
+    "read_write> E: array<atomic<u32>, 1>"].map((b, i) => `@group(0) @binding(${i}) var<storage, ${b};\n`).join("")}${Object.entries(at).map(([k, v]) => `const ${k} = ${v}u;`).join("\n")}
 ${own}${[...live].map((f) => fns.get(f)).join("\n")}`;
   return { text, tab: u.tab, layout: { ...at, S: at.STAK, ROW, QCAP,
     PAGE: 2 * PAGE, BANK_PAGE: 10, BANK_END: 16, resw: num("WL_RESW"),

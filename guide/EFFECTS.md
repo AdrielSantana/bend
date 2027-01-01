@@ -163,7 +163,7 @@ that a `!` made stays there, where `Window.frame` draws it and the next `!` find
 it, if only `!`s match on one in the program. If the GPU is lost while the
 program uses it, `run` throws.
 
-A `!` has limits there: 2^18 turns of a loop, and some 2^24 of all the loops of a
+A `!` has limits there: 2^18 turns of a loop, and some 2^22 of all the loops of a
 leaf; the GPU's heap; and a recursion whose calls keep more words than that heap
 has MiB, so 126 deep as it comes, if each keeps two. A few of Base's functions,
 like `F32.show`, are not there. One past them the cores run again, and that

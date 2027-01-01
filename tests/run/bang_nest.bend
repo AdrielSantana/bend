@@ -1,7 +1,8 @@
-# Loops in loops, each of fewer turns than a page's lanes count in one, and 720
-# million of the innermost: the bound ends them, or the GPU and the screen with
-# it would be held for seconds. With an Image that only the device has, so that
-# the cores cannot run it and the error shows.
+# Loops in loops, each of fewer turns than a page's lanes ask in, and 39 million
+# of the innermost: each begins its count where the turn of the one around it
+# says, so the bound ends them, or they would hold the GPU and the screen with it
+# for seconds. With an Image that only the device has, so that the cores cannot
+# run it and the error shows.
 import Base
 
 def third(n: Nat, +x: U32) -> U32:
@@ -36,7 +37,7 @@ def seen(i: Image) -> U32:
       7
 
 def held(i: Image, +n: Nat) -> U32:
-  turns(n, 60n, seen(i))
+  turns(n, 14n, seen(i))
 
 def told(xs: List<String>) -> Nat:
   match xs:
@@ -50,4 +51,4 @@ def main() -> IO(Unit):
     xs : List<String> <- IO.args()
     IO.print(U32.show(held!(made!(5), told(xs))))
 
-#|2267776945
+#|3603804143

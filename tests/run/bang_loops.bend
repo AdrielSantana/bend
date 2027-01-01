@@ -1,5 +1,5 @@
 # A loop in a loop, one lane's alone. Its arguments are the turns of each: a
-# page's `!` ends with an error past 2^18 of a loop, and past 2^24 of all those
+# page's `!` ends with an error past 2^18 of a loop, and past 2^22 of all those
 # of a task, as with `100000 4000`, which would hold the GPU for seconds.
 import Base
 
