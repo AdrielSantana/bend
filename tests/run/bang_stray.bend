@@ -26,19 +26,19 @@ def len(xs: List<U32>, +n: U32) -> U32:
       len(rest, (n + x : U32))
 
 # n turns, each of which keeps a node and makes two lists of one
-def fill(n: Nat, +to: U32, +by: U32, +i: U32, +x: U32, keep: List<U32>) -> U32:
+def fill(n: Nat, +to: U32, +i: U32, +x: U32, keep: List<U32>) -> U32:
   match n:
     case 0n:
       len(keep, x)
     case 1n+m:
-      fill(m, to, by, (i + 1 : U32), (x + hit(2n, Con{Array.new(U32, 0n, 1), Nil{}}, Con{((i % 64 + to) * by : U32), Nil{}}) : U32), Con{i, keep})
+      fill(m, to, (i + 1 : U32), (x + hit(2n, Con{Array.new(U32, 0n, 1), Nil{}}, Con{((i * 37 % 64 + to) * 2 : U32), Nil{}}) : U32), Con{i, keep})
 
-def leaves(d: Nat, +to: U32, +by: U32, +i: U32) -> U32:
+def leaves(d: Nat, +to: U32, +i: U32) -> U32:
   match d:
     case 0n:
-      fill(4096n, to, by, (i * 8 : U32), 0, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Nil{}}}}}}}}}}}}}}}})
+      fill(4096n, to, (i * 8 : U32), 0, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Con{1, Nil{}}}}}}}}}}}}}}}})
     case 1n+(+p):
-      a b = leaves(p, to, by, (i * 2 : U32)) leaves(p, to, by, (i * 2 + 1 : U32))
+      a b = leaves(p, to, (i * 2 : U32)) leaves(p, to, (i * 2 + 1 : U32))
       (a + b : U32)
 
 @unsafe
@@ -52,15 +52,15 @@ def sum(+d: Nat, +i: U32, +a: Array<U32>) -> U32:
 
 @unsafe
 def told(+a: Array<U32>) -> String:
-  U32.show(sum!(12n, 0, a)) ++ " " ++ U32.show(sum(12n, 0, a))
+  U32.show(sum!(14n, 0, a)) ++ " " ++ U32.show(sum(14n, 0, a))
 
 def made(+x: U32) -> Array<U32>:
-  Array.new(U32, 12n, x)
+  Array.new(U32, 14n, x)
 
 @unsafe
 def turns(+a: Array<U32>) -> IO(Unit):
   do IO<Unit>:
-    IO.print(U32.show(leaves!(10n, 7820, 512, 0)))
+    IO.print(U32.show(leaves!(10n, 2016000, 0)))
     IO.print(told(a))
 
 def hash(s: String, +h: U32) -> U32:
@@ -89,7 +89,7 @@ def asked(xs: List<String>) -> IO(Unit):
     case Con{program, Con{x, rest}}:
       do IO<Unit>:
         IO.print(texts(7))
-        IO.print(U32.show(leaves!(10n, 128, 2, 0)))
+        IO.print(U32.show(leaves!(10n, 128, 0)))
         IO.print(texts(7))
     case other:
       turns(made!(9))
@@ -99,5 +99,5 @@ def main() -> IO(Unit):
     xs : List<String> <- IO.args()
     asked(xs)
 
-#|3525327872
-#|36864 36864
+#|2715827200
+#|147456 147456
