@@ -287,13 +287,12 @@ function gpu_lane({ mod, any, tell, turn, draws, warmed }) {
       dev.queue.writeBuffer(M, 0, head);
       dev.queue.writeBuffer(E, 0, new Uint32Array(1));
       dev.queue.writeBuffer(S, 4 * (L.QUEUE + L.SIDE_LEN), drops);
-      let turns = [plan], k = rounds.get(hi) ?? 1, slow = false, sent = 1;
+      let turns = [plan], k = rounds.get(hi) ?? 1, slow = false;
       do {
         for (let i = 0; i < k; i += 1) {
           turns.push(...rest, plan);
         }
         const since = performance.now();
-        sent += k;
         await read(encode(turns), [[M, 0, 4 * L.ROOT, far], [E, 0, 4,
           far + 4 * L.ERROR], [P, 4 * L.ROOT, 8 * L.resw, far + 4 * L.ROOT],
           ...marks]);
@@ -304,7 +303,6 @@ function gpu_lane({ mod, any, tell, turn, draws, warmed }) {
       } while (at("STOP") === 0);
       late  = at("LATE") !== 0;
       if (at("ERROR") !== 0) {
-        count += sent;
         return 0;
       }
       rounds.set(hi, slow ? k : Math.min(at("ROUND") - count, 64));

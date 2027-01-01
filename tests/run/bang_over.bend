@@ -67,8 +67,37 @@ def turns(k: Nat, +a: Array<U32>) -> IO(Unit):
         IO.print(both(c))
         turns(m, c)
 
+# each word in turn, without a fork
+def each(k: Nat, +i: U32, +x: U32, r: Array<U32> & U32) -> Array<U32> & U32:
+  match k:
+    case 0n:
+      (a, y) = r
+      (a, (x * 31 + y : U32))
+    case 1n+m:
+      (a, y) = r
+      each(m, (i + 1 : U32), (x * 31 + y : U32), Array.get(U32, a, (i + 1 : U32)))
+
+@unsafe
+def third(+d: Nat, +i: U32, +n: Nat, +a: Array<U32>) -> Array<U32>:
+  match d:
+    case 0n:
+      leaf(i, n, 1, Array.atomic.add(a, (i * 4 + 2 : U32), i))
+    case 1n+p:
+      l r = third(p, (i * 2 : U32), n, a) third(p, (i * 2 + 1 : U32), n, a)
+      Array.join(U32, l, r)
+
+@unsafe
+def more(r: Array<U32> & U32) -> IO(Unit):
+  (a, x) = r
+  do IO<Unit>:
+    IO.print(U32.show(x))
+    IO.print(both(third!(6n, 0, 300000n, a)))
+
+@unsafe
 def main() -> IO(Unit):
-  turns(2n, Array.new(U32, 12n, 9))
+  do IO<Unit>:
+    turns(2n, Array.new(U32, 12n, 9))
+    more(each(4095n, 0, 0, Array.get(U32, third!(6n, 0, 7n, Array.new(U32, 12n, 9)), 0)))
 
 #|150994944 150994944
 #|3369417312 3369417312
@@ -76,3 +105,5 @@ def main() -> IO(Unit):
 #|3065692656 3065692656
 #|567334302 567334302
 #|640680082 640680082
+#|2111175648
+#|2503968484 2503968484

@@ -163,13 +163,14 @@ that a `!` made stays there, where `Window.frame` draws it and the next `!` find
 it, if only `!`s match on one in the program. If the GPU is lost while the
 program uses it, `run` throws.
 
-A `!` has limits there: 2^18 turns of a loop, 2^24 of all the loops of a leaf,
-the GPU's heap, and a recursion some hundreds deep; and a few of Base's
-functions, like `F32.show`, are not there. One past them the cores run again,
-and that def's from then on. It is an error if the GPU alone has what the
-program goes on with: an `Image` that stays there, or, once a `!` of that def
-has ended there, words of an array that a `!` stored and the program has not
-read.
+A `!` has limits there: 2^18 turns of a loop, and some 2^24 of all the loops of a
+leaf; the GPU's heap; and a recursion whose calls keep more words than that heap
+has MiB, so 126 deep as it comes, if each keeps two. A few of Base's functions,
+like `F32.show`, are not there. One past them the cores run again, and that
+def's from then on, but for one that takes an `Image` that stays there. It is an
+error if the GPU alone has what the program goes on with: such an `Image`, or,
+once a `!` of that def has ended there, words of an array that a `!` stored and
+the program has not read.
 
 An `F32` has 32 bits as anywhere, but a browser lets its GPU fuse a product and
 a sum and reorder them, where Bend computes floats as written: the last bits may

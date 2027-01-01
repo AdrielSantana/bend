@@ -678,10 +678,11 @@ static u64 gpu_block(Env e, Term t) {
 }
 
 // A shared cell comes home once, and ours counts the references that came. If
-// it is a copy of ours, ours has one more.
+// it is a copy of ours, ours has one more; but not one that the bang owned, if
+// it took an Image: that may be gone from under ours.
 static u64 gpu_back(Env e, Term t) {
   GpuCell* c = gpu_known(t);
-  if (c != NULL && c->same) {
+  if (c != NULL && c->same && !(c->mine && gpu_met)) {
     gpu_seen += c->mine;
     c->mine   = false;
     rfc_bump(e, c->at, 1);
@@ -768,18 +769,10 @@ static void gpu_aged(void) {
 // constants sent again and no array has a twin; but not if it alone has an
 // Image, or a word that is old here.
 static bool gpu_void(void) {
-  u64 end = gpu_word(gpu_heap.pages) >> 9;
-  if (gpu_held != 0 || gpu_met) {
+  if (gpu_held != 0 || gpu_met || memchr(gpu_old, 1, sizeof gpu_old) != NULL) {
     return false;
   }
-  for (u64 i = 0; i < end; i += 1) {
-    Twin* w = gpu_twin[i];
-    if (w != NULL && memchr(gpu_old + (w->loc >> PAGE_BITS), 1,
-      1ull << (w->cls - PAGE_BITS)) != NULL) {
-      return false;
-    }
-  }
-  for (u64 i = 0; i < end; i += 1) {
+  for (u64 i = 0; i < gpu_word(gpu_heap.pages) >> 9; i += 1) {
     if (gpu_twin[i] != NULL) {
       gpu_part(gpu_twin[i]->loc);
     }
@@ -811,10 +804,11 @@ static void gpu_root(Env e, u32 n, u32 gone) {
     }
   }
   gpu_down(e);
+  bool more = gpu_held != held;
   for (u32 i = 0; i < gpu_cells_n; i += 1) {
     term_sink(e, gpu_cells[i].arr);
   }
-  if (gpu_held != held && (gpu_copy || gone + gpu_seen != gpu_given)) {
+  if (more && (gpu_copy || gone + gpu_seen != gpu_given)) {
     gpu_floor = gpu_low;
   }
 }
@@ -874,15 +868,15 @@ static void gpu_cores(u64* H) {
 
 // What is known of a def's bangs: nothing yet, that one ended on the device, or
 // that one passed a limit there. Before one of the first kind what is old comes
-// home, or it could not be undone; and the cores run those of the last.
+// home, or it could not be undone; and the cores run those of the last, but for
+// one that takes an Image of the device's.
 static enum { GPU_NEW, GPU_FINE, GPU_PAST } gpu_def[1u << 16];
 
 static void gpu_yield(u64* H, u32 fid, u32 ec) {
   if (gpu_def[fid] != GPU_PAST) {
     gpu_js_over(ec);
   }
-  gpu_def[fid]     = GPU_PAST;
-  *ring_get(H, 0) -= 1;
+  gpu_def[fid] = GPU_PAST;
   gpu_cores(H);
 }
 
@@ -907,7 +901,6 @@ static void gpu_pass(u64* H) {
   }
   u32  ar    = fid_arity(fid);
   u64  a     = term_loc(t);
-  *get      += 1;
   if (here) {
     gpu_fresh();
   }
@@ -952,6 +945,7 @@ static void gpu_pass(u64* H) {
     err_post(H, ec);
   }
   gpu_def[fid] = gpu_def[fid] == GPU_PAST ? GPU_PAST : GPU_FINE;
+  *get        += 1;
   gpu_drop_n  -= n;
   gpu_used    = gpu_word((u32)gpu_far[H_BUMP]);
   gpu_first   = gpu_anew ? gpu_used : gpu_first;

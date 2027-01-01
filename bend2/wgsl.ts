@@ -72,9 +72,10 @@ type Stm = { line: string } | Blk | { slot: number; wide: string;
 type Blk = { open: string; kids: Stm[]; alt?: Stm[] };
 
 // A function as emitted: what it returns, and of each result of a spin's
-// (o in the C), or of the value returned, whether its high word is 0.
-type Fun = { name: string; spin: boolean; env: boolean; res: Res[];
-  text: string };
+// (o in the C), or of the value returned, whether its high word is 0; and
+// whether it takes the Env and holds a loop.
+type Fun = { name: string; spin: boolean; env: boolean; loops: boolean;
+  res: Res[]; text: string };
 
 type Unit = {
   tds: Map<string, N>;
@@ -105,6 +106,7 @@ type Fn = {
   res: Res[];
   spin?: string;
   env: boolean;
+  loops: boolean;
   given: Map<string, number>;
   some: Set<string>;
 };
@@ -165,9 +167,10 @@ const PRELUDE = [
 ].join("\n") + "\n";
 
 // The turns a loop may take, and how many times 64 all those of a task: past
-// them its lane posts error 10, and every 64 a loop asks whether the bang is
-// over and adds to its lane's count, in M's words where P has the program's
-// constants. A dispatch that does not end holds the GPU and the screen with it,
+// them its lane posts error 10. Every 64 a loop asks whether the bang is over
+// and adds to its lane's count, in M's words where P has the program's
+// constants; one that holds another, whose turns may be too few to be counted,
+// does every 16, as if each were 16. A dispatch that does not end holds the GPU and the screen with it,
 // and Tint adds a count of 64 bits to a loop not bounded by a constant. The
 // count is no private variable, and spent takes the lane: a private one that is
 // not the entry's alone made Metal inline thrice the code of a large kernel.
@@ -227,6 +230,7 @@ function lane_c(c: string): string {
     ["static Term work_loop(Env e, DEV Term* sp, Term t, u32 seq) {",
       "static Term work_loop(Env e, Own* sp, Term t, u32 seq) {"],
     ["sp -= LANE_STEP; WL_DYN((u32)STK(0)); }", "WL_DYN(~0u); }"],
+    ["#define WL_ARGS(A, N) \\\n", "$&  WL_ROOM(N) \\\n"],
     ["  switch (fid) {\n#else", `  if (fid == ~0u) {
     sp -= LANE_STEP;
     fid = (u32)STK(0);
@@ -1426,6 +1430,7 @@ function ex_call(f: Fn, n: N, t: Ty): Val {
   }
   const g = fun_of(f.u, name, vs);
   f.env ||= g.env;
+  f.loops ||= g.loops;
   return given(call_text(g, vs), wide(t) && !g.spin && g.res[0].low);
 }
 
@@ -1606,6 +1611,7 @@ function st_if(f: Fn, n: N): void {
     ? { kind: "IntegerLiteral", value: "0", type: { qualType: "int" } } : x));
   const g = fun_of(f.u, callee(call), vs);
   f.env ||= g.env;
+  f.loops ||= g.loops;
   l.out = g.res.map((r, j) => {
     if (typeof r.from !== "number") {
       f.sets.has(`${l.id}:${j}`) || f.fixed.add(field(l.name, g.res, j));
@@ -1667,9 +1673,9 @@ function st_loop(f: Fn, init: N | undefined, c: N | undefined,
     }
   };
   f.env = true;
+  f.loops = false;
   nest(f, `for (var ${k} = 0u; ${k} < ${FUEL}u; ${k}++) {`, () => {
-    nest(f, `if ((${k} & 63u) == 63u && spent(${k}, e.x)) {`, () =>
-      emit(f, "break;"));
+    const ask = nest(f, "", () => emit(f, "break;"));
     if (again && (step?.kind !== undefined || more === null)) {
       nest(f, `if (${k} != 0u) {`, next);
     }
@@ -1680,7 +1686,10 @@ function st_loop(f: Fn, init: N | undefined, c: N | undefined,
     if (!again && !leaves(f.out)) {
       next();
     }
+    ask.open = f.loops ? `if ((${k} & 15u) == 15u && spent(${k}, e.x, 4u)) {`
+      : `if ((${k} & 63u) == 63u && spent(${k}, e.x, 1u)) {`;
   });
+  f.loops = true;
 }
 
 // Does a statement of these leave a switch around them?
@@ -1829,7 +1838,7 @@ function fn_emit(u: Unit, name: string, d: N, vs: Val[], spin: boolean,
   const f: Fn = { u, out: [], locals: new Map(), names: new Map(), tmp: 0, ret,
     name, sets: new Set(), outs: new Set(), fixed: new Set(), wide: both,
     res: Array.from(Array(spin ? slots_of(b, o!) : 1), () => ({ low: true })),
-    spin: o, env: false, given: new Map(), some: new Set() };
+    spin: o, env: false, loops: false, given: new Map(), some: new Set() };
   sets_of(b, f.sets, f.outs);
   const params = ps.flatMap((p, i) => fn_param(f, p, vs[i], i));
   body(f, b);
@@ -1848,7 +1857,7 @@ function fn_emit(u: Unit, name: string, d: N, vs: Val[], spin: boolean,
   }
   const fields = f.res.flatMap((r, j) => rs.includes(r) ? [`r${j}: ${
     ty_wgsl(U64, r.low)}`] : []);
-  return { name, spin, env: f.env, res: f.res, text: `${spin && rs.length > 1
+  return { name, spin, env: f.env, loops: f.loops, res: f.res, text: `${spin && rs.length > 1
     ? `struct ${type} { ${fields.join(", ")} }\n` : ""}fn ${name}(${
     params.join(", ")})${type === "" ? "" : " -> " + type} {\n${spin
     && type !== "" ? `  var o: ${type};\n` : ""}${render(f, f.out, "  ")
@@ -1976,8 +1985,8 @@ fn err_post(code: u32) {
   }
 }
 
-fn spent(k: u32, me: u32) -> bool {
-  if (k == ${FUEL - 1}u || atomicAdd(&M[STAT + me], 1u) == ${FUEL - 1}u) {
+fn spent(k: u32, me: u32, n: u32) -> bool {
+  if (k == ${FUEL - 1}u || atomicAdd(&M[STAT + me], n) >= ${FUEL - 1}u) {
     err_post(10u);
   }
   return atomicLoad(&E[0]) != 0u;
@@ -2160,7 +2169,7 @@ fn rfc_last(e: vec2<u32>, t: vec2<u32>) -> vec2<u32> {
 fn late(e: vec2<u32>) {
   for (var k = 0u; k < ${FUEL}u; k++) {
     let full = S[e.x + 19u * LANES];
-    if (full == 0u || ((k & 63u) == 63u && spent(k, e.x))) {
+    if (full == 0u || ((k & 63u) == 63u && spent(k, e.x, 1u))) {
       break;
     }
     let c = countTrailingZeros(full);
@@ -2169,7 +2178,7 @@ fn late(e: vec2<u32>) {
   var r = S[e.x + 16u * LANES];
   S[e.x + 16u * LANES] = 0u;
   for (var k = 0u; k < ${FUEL}u; k++) {
-    if (r == 0u || ((k & 63u) == 63u && spent(k, e.x))) {
+    if (r == 0u || ((k & 63u) == 63u && spent(k, e.x, 1u))) {
       break;
     }
     let next = atomicLoad(&M[2u * r]);

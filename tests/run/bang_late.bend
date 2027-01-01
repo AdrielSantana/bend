@@ -1,6 +1,6 @@
 # A tree of 32 MB for a `!`, with `--gpu 24MB`, while the program holds an Image
 # on a page's GPU: the cores run it. But not (`row`) if it takes that Image too,
-# in a list that is not looked at before there is no room: an error then.
+# in a shared cell and a list not looked at before there is no room: an error.
 import Base
 
 def drawn(d: Nat, +x: U32) -> Image:
@@ -65,19 +65,19 @@ def both(xs: Row, t: Oak) -> U32:
 def beside(+xs: Row) -> String:
   U32.show(oak!(grown(21n, 1))) ++ " " ++ U32.show(all!(xs))
 
-def within(+xs: Row) -> String:
-  U32.show(both!(xs, grown(21n, 1))) ++ " " ++ U32.show(all!(xs))
+def within(+i: Image) -> String:
+  U32.show(both!(Row{i, End{}}, grown(21n, 1))) ++ " " ++ U32.show(seen!(i))
 
-def told(args: List<String>, xs: Row) -> String:
+def told(args: List<String>, i: Image) -> String:
   match args:
     case Con{program, Con{x, rest}}:
-      within(xs)
+      within(i)
     case other:
-      beside(xs)
+      beside(Row{i, End{}})
 
 def main() -> IO(Unit):
   do IO<Unit>:
     args : List<String> <- IO.args()
-    IO.print(told(args, Row{drawn!(1n, 11), End{}}))
+    IO.print(told(args, drawn!(1n, 11)))
 
 #|1227133513 308

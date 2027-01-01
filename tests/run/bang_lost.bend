@@ -1,7 +1,7 @@
 # Two `!`s that a page's GPU gives up on and the cores cannot run again, so the
 # program ends there with an error: the device alone has an Image that the first
-# takes, or (`array`) words that the program has not read, and a `!` of the
-# second's def ended there before.
+# takes, or that the program only holds (`an image`), or (`array`) words that the
+# program has not read, and a `!` of the second's def ended there before.
 import Base
 
 def spun(n: Nat, +x: U32) -> U32:
@@ -49,9 +49,14 @@ def word(r: Array<U32> & U32) -> String:
 def blind(+a: Array<U32>) -> String:
   word(Array.get(U32, added!(6n, 0, 300000n, added!(6n, 0, 7n, a)), 5))
 
+def held(i: Image) -> String:
+  U32.show(seen!(300000n, Pix{1})) ++ " " ++ U32.show(seen!(2n, i))
+
 @unsafe
 def told(xs: List<String>) -> String:
   match xs:
+    case Con{program, Con{x, Con{y, rest}}}:
+      held(drawn!(3n, 1))
     case Con{program, Con{x, rest}}:
       blind(Array.new(U32, 12n, 9))
     case other:

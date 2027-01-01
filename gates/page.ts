@@ -139,7 +139,9 @@ const BANGS: Bang[] = [
     "run/bang_twin", "run/bang_ends", "run/bang_handle", "run/bang_image",
     "run/bang_lent",
     // what the device gives up on, for the cores
-    "run/bang_over", "run/bang_after", "run/bang_past"]
+    "run/bang_over", "run/bang_after", "run/bang_past",
+    // what it has of an Image that the program held
+    "run/bang_given", "run/bang_floor", "run/bang_nest"]
     .map((name) => ({ file: "tests/" + name + ".bend" })),
   bench("hashmap", "4206244792", { "  11n": "  2n", "(16384)": "(256)" }),
   // trees that one `!` returns and the next takes, or the host opens
@@ -164,7 +166,7 @@ const BANGS: Bang[] = [
     "  51n": "  U32.to_nat(300000)" }),
   { file: "tests/run/bang_loops.bend", want: "1513690156",
     args: ["100000", "4000"] },
-  ...["tight", "late", "unsaid"].map((name) => ({ args: ["+RTS", "--gpu",
+  ...["tight", "late", "unsaid", "wait"].map((name) => ({ args: ["+RTS", "--gpu",
     "24MB", "-RTS"], file: "tests/run/bang_" + name + ".bend" })),
   { file: "tests/run/bang_late.bend", want: /^bend: out of memory.+\nexit 1$/,
     args: ["row", "+RTS", "--gpu", "24MB", "-RTS"] },
@@ -173,8 +175,9 @@ const BANGS: Bang[] = [
   { file: "tests/run/bang_stray.bend",
     want: "1035496144 1035496144\n1642085376\n1035496144 1035496144",
     args: ["text", "+RTS", "--gpu", "32MB", "-RTS"] },
-  ...[[], ["array"]].map((args) => ({ file: "tests/run/bang_lost.bend", args,
-    want: /^bend: a loop .+\nexit 1$/ })),
+  ...[["lost"], ["lost", "array"], ["lost", "an", "image"], ["nest", "long"]]
+    .map(([name, ...args]) => ({ file: "tests/run/bang_" + name + ".bend", args,
+      want: /^bend: a loop .+\nexit 1$/ })),
 ];
 
 // What spoils a module: goes before it, on the page and on its workers.
